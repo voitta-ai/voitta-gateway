@@ -511,7 +511,8 @@ class SignalAdapter(MessagingAdapter, CallAdapter):
             key, kind = self._conv(env, dm)
             self.gw.inbound_edit(self.name, key, kind, sender_id,
                                  f"{sender_id}:{em.get('targetSentTimestamp')}", self._parts(dm), ts,
-                                 mentions=self._mentions(dm))
+                                 mentions=self._mentions(dm), addressed=self._addressed(dm, kind),
+                                 sender=sender)
             return
 
         dm = env.get("dataMessage")

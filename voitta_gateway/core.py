@@ -551,7 +551,11 @@ class Gateway:
                 and self._named(self._readers(self.serving(m.channel, m.conversation_key, m.kind)), text)):
             m.addressed = data["addressed"] = True              # groups: names -- saying an agent's name
         if m.kind == "group" and not m.addressed:
-            return None                                           # policy: groups need a mention
+            # Policy: groups need a mention. Kept: only that a human or an agent spoke, and when,
+            # so a consumer can tell "a person spoke here since" without the words or who it was.
+            self.store.set_message(mid, status="unaddressed", time=ms_to_iso(m.time_ms),
+                                   sender=json.dumps(self._kind_of(m.sender, person)))
+            return None
         if data["addressed_to"]:
             self.store.set_message(mid, consumer=data["addressed_to"])   # its edits and reactions follow it
         if not self.allowed(m.channel, m.sender["id"], person, m.conversation_key, m.kind):
@@ -621,16 +625,42 @@ class Gateway:
 
     def inbound_edit(self, channel: str, key: dict, kind: str, sender_id: str,
                      target_platform: str, parts: list[dict], time_ms: int,
-                     mentions: list[dict] | None = None) -> None:
+                     mentions: list[dict] | None = None, addressed: bool = False,
+                     sender: dict | None = None) -> None:
         """`mentions` are the edited text's own (Signal). They replace the recorded ones: the old
         offsets index the old text, and kept beside the new one they would name the wrong
-        person or point at no U+FFFC at all."""
+        person or point at no U+FFFC at all.
+
+        An edit of a group message that addressed no one is not passed on: its words never
+        reached a consumer, and an edit must not leak them. If the edit now addresses a consumer
+        (an agent streams a placeholder, then names who it is talking to), it goes out as that
+        consumer's first `message.received`, flagged `addressed_by_edit`. `addressed`: the
+        adapter saw the account mentioned in the edited text."""
         k = self._known(channel, key, kind, sender_id)
         if not k:
             self._held_change(channel, key, kind, target_platform, parts, mentions)
             return
         cid, person = k
         row = self.store.message_by_platform(cid, target_platform)
+        text = " ".join(p.get("text", "") for p in parts if p.get("type") == "text")
+        if kind == "group" and (row is None or row["parts"] is None):
+            if row is None or row["status"] != "unaddressed":
+                return                                            # unknown, or deleted: nothing to say
+            named = (getattr(getattr(self.cfg.adapters, channel, None), "groups", None) == "names"
+                     and self._named(self._readers(self.serving(channel, key, kind)), text))
+            if not (addressed or named):
+                return                                            # still addressed to no one
+            data = {"message_id": row["id"], "conversation_id": cid, "channel": channel,
+                    "conversation_kind": kind, "sender": {"kind": "human", **(sender or {}), "id": sender_id},
+                    "person_id": person, "parts": parts, "reply_to": None, "thread": row["thread_platform_id"],
+                    "addressed": True, "addressed_by_edit": True,
+                    **({} if mentions is None else {"mentions": mentions}),
+                    **self.addressing(channel, key, kind, text)}
+            self.store.set_message(row["id"], status="received", consumer=data["addressed_to"] or None)
+            self._record(data, ms_to_iso(time_ms))
+            self.events.append("message.received", self.source(channel), data,
+                               subject=cid, time=ms_to_iso(time_ms))
+            return
         if row and row["parts"] is not None:
             self.store.set_message(row["id"], parts=json.dumps(parts), mentions=json.dumps(mentions or []))
         self.events.append("message.edited", self.source(channel),
@@ -638,9 +668,13 @@ class Gateway:
                             "platform_id": target_platform, "person_id": person,
                             "sender": {"id": sender_id}, "parts": parts,
                             **({} if mentions is None else {"mentions": mentions}),
-                            **self._about(channel, key, kind, row, " ".join(
-                                p.get("text", "") for p in parts if p.get("type") == "text"))},
+                            **self._about(channel, key, kind, row, text)},
                            subject=cid, time=ms_to_iso(time_ms))
+
+    def _kind_of(self, sender: dict, person: str | None) -> dict:
+        """What an unaddressed message keeps about its sender: human or agent, never who."""
+        p = self.cfg.persons.get(person or "")
+        return {"kind": sender.get("kind", "human"), "agent": bool(p and p.agent)}
 
     def inbound_delete(self, channel: str, key: dict, kind: str, sender_id: str,
                        target_platform: str, time_ms: int) -> None:
@@ -823,7 +857,8 @@ class Gateway:
                 if not isinstance(p.get("blocks"), list) or not p["blocks"]:
                     raise ApiError(422, "bad_blocks", "a blocks part needs a non-empty blocks list")
 
-    async def history(self, cid: str, thread: str | None, limit: int, consumer: str | None = None) -> list[dict]:
+    async def history(self, cid: str, thread: str | None, limit: int, consumer: str | None = None,
+                      unaddressed: bool = False) -> list[dict]:
         """Recent messages of a conversation (or one thread), straight from the platform."""
         row = self.store.conversation_row(cid)
         if not row:
@@ -831,7 +866,7 @@ class Gateway:
         self.check_scope(consumer, row["channel"], json.loads(row["platform_key"]), row["kind"])
         adapter = self.adapter(row["channel"])
         if not adapter.capabilities.get("history"):
-            return self._recorded_history(row, limit)
+            return self._recorded_history(row, limit, unaddressed)
         thread_pid = None
         if thread:
             m = self.store.message(thread)
@@ -848,16 +883,25 @@ class Gateway:
             it["person_id"] = self.identity.lookup(row["channel"], it["sender"].get("id"))
         return items
 
-    def _recorded_history(self, conv, limit: int) -> list[dict]:
+    def _recorded_history(self, conv, limit: int, unaddressed: bool = False) -> list[dict]:
         """History the gateway kept itself, for platforms without a history API (Signal): what it
-        received from senders it let through and what it sent, since it started recording."""
+        received from senders it let through and what it sent, since it started recording.
+
+        `unaddressed`: also the group messages that addressed no one, as `{"unaddressed": true,
+        "time", "sender": {"kind", "agent"}}` with no words and no sender id, so a consumer can
+        tell whether a person spoke since its last answer."""
         adapter = self.adapter(conv["channel"])
         me = getattr(adapter, "me", adapter.account)                # the ACI, as in events and platform ids
-        rows = self.store.q("SELECT * FROM messages WHERE conversation_id=? AND parts IS NOT NULL"
-                            " AND (direction='in' OR platform_id IS NOT NULL)"           # ours, once sent
+        extra = " OR (direction='in' AND status='unaddressed')" if unaddressed else ""
+        rows = self.store.q("SELECT * FROM messages WHERE conversation_id=? AND ((parts IS NOT NULL"
+                            " AND (direction='in' OR platform_id IS NOT NULL))" + extra + ")"  # ours, once sent
                             " ORDER BY created DESC LIMIT ?", conv["id"], max(1, min(int(limit), 200)))
         out = []
         for r in reversed(rows):
+            if r["parts"] is None:                                  # unaddressed: that, when, and what kind
+                out.append({"unaddressed": True, "message_id": r["id"], "time": r["time"],
+                            "sender": json.loads(r["sender"] or "{}")})
+                continue
             sender = (json.loads(r["sender"]) if r["sender"]
                       else {"id": me, "kind": "self", "consumer": r["consumer"]})
             # `mentions` sits beside `parts`, the same shape and the same place

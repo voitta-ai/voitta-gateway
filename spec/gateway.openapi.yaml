@@ -372,6 +372,13 @@ paths:
         - {name: conversation_id, in: path, required: true, schema: {type: string}}
         - {name: thread, in: query, description: "message_id in this conversation", schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 25}}
+        - name: unaddressed
+          in: query
+          description: >-
+            Recorded history only (Signal): also the group messages that addressed no one, as
+            UnaddressedMessage entries with no words and no sender id, so a consumer can tell
+            whether a person spoke since its last answer.
+          schema: {type: boolean, default: false}
       responses:
         "200":
           description: ok
@@ -382,7 +389,12 @@ paths:
                 required: [conversation_id, messages]
                 properties:
                   conversation_id: {type: string}
-                  messages: {type: array, items: {$ref: "#/components/schemas/HistoryMessage"}}
+                  messages:
+                    type: array
+                    items:
+                      oneOf:
+                        - {$ref: "#/components/schemas/HistoryMessage"}
+                        - {$ref: "#/components/schemas/UnaddressedMessage"}
         default: {$ref: "#/components/responses/Error"}
 
   /v1/attachments:
@@ -976,6 +988,19 @@ components:
         - {$ref: "#/components/schemas/DisappearingPart"}
         - {$ref: "#/components/schemas/PaymentPart"}
         - {$ref: "#/components/schemas/OtherPart"}
+    UnaddressedMessage:
+      type: object
+      required: [unaddressed, message_id, time, sender]
+      properties:
+        unaddressed: {const: true}
+        message_id: {type: string}
+        time: {type: string, format: date-time}
+        sender:
+          type: object
+          required: [kind, agent]
+          properties:
+            kind: {type: string, enum: [human, bot]}
+            agent: {type: boolean, description: "the sender is a persons entry with agent: true"}
     HistoryMessage:
       type: object
       required: [platform_id, thread, time, sender, parts, message_id, person_id]
