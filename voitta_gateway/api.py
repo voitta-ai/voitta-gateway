@@ -194,10 +194,10 @@ def build_api(gw: Gateway) -> FastAPI:
         return {"ok": True}
 
     @app.get("/v1/conversations/{cid}/history")
-    async def history(cid: str, thread: str | None = None, limit: int = 25,
+    async def history(cid: str, thread: str | None = None, limit: int = 25, unaddressed: bool = False,
                       p: Principal = Depends(need("events:read"))):
         """Recent messages of a conversation, or of the thread a message belongs to (Slack)."""
-        return {"conversation_id": cid, "messages": await gw.history(cid, thread, limit, p.name)}
+        return {"conversation_id": cid, "messages": await gw.history(cid, thread, limit, p.name, unaddressed)}
 
     # ------------------------------------------------------------ attachments
     @app.post("/v1/attachments")
