@@ -684,6 +684,13 @@ class Gateway:
             return
         cid, person = k
         row = self.store.message_by_platform(cid, target_platform)
+        if kind == "group" and (row is None or row["status"] == "unaddressed"):
+            # A message no consumer saw: its deletion is not news to anyone, and saying who
+            # deleted it would say who wrote it. It leaves the unaddressed history, and no later
+            # edit can bring it back.
+            if row:
+                self.store.set_message(row["id"], status="deleted", sender=None)
+            return
         if row:
             self.store.set_message(row["id"], parts=None, mentions=None)   # a mention is who was named: gone with the text
         self.events.append("message.deleted", self.source(channel),
