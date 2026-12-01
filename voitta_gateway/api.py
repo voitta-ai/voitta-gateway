@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from . import __version__
 from .core import ApiError, Gateway
 from .events import event_seq, matches
 
@@ -93,7 +94,8 @@ def build_api(gw: Gateway) -> FastAPI:
 
     @app.get("/v1/channels")
     async def channels(p: Principal = Depends(need("events:read"))):
-        return {"channels": gw.channels()}
+        # on an authed route, not /v1/health, so an anonymous caller cannot fingerprint the gateway
+        return {"channels": gw.channels(), "gateway_version": __version__}
 
     @app.get("/v1/conversations")
     async def conversations(p: Principal = Depends(need("events:read"))):

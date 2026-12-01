@@ -139,6 +139,7 @@ Held tight, by the gateway:
 
 ```
 GET  /v1/health · /v1/channels · /v1/conversations · /v1/identities/{person_id}
+                                      (/v1/channels also carries gateway_version, for a consumer's minimum)
 POST /v1/messages                     {to, parts[], reply_to?, idempotency_key?} -> 202 queued
 POST /v1/messages/{id}/edit|delete|reactions
 POST /v1/conversations/{id}/typing    {on}

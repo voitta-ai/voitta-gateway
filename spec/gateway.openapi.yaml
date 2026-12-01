@@ -45,9 +45,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [channels]
+                required: [channels, gateway_version]
                 properties:
                   channels: {type: array, items: {$ref: "#/components/schemas/Channel"}}
+                  gateway_version:
+                    type: string
+                    description: >-
+                      The gateway's release version (pyproject), e.g. "0.3.0", so a consumer can
+                      require a minimum. Here rather than on /v1/health so an unauthenticated
+                      caller cannot fingerprint the gateway.
         default: {$ref: "#/components/responses/Error"}
 
   /v1/conversations:
