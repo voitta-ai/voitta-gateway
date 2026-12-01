@@ -10,11 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import mimetypes
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -922,11 +921,13 @@ class Gateway:
             try:
                 t = datetime.fromisoformat(since)
                 # whole milliseconds, rounded up, so the cutoff never moves earlier
-                cutoff = ms_to_iso(math.ceil((t if t.tzinfo else t.replace(tzinfo=timezone.utc))
-                                             .timestamp() * 1000))
+                t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+                if t.microsecond % 1000:          # exact: datetime arithmetic, no floats
+                    t += timedelta(microseconds=1000 - t.microsecond % 1000)
+                cutoff = t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
             except (ValueError, OverflowError, OSError):
                 raise ApiError(422, "bad_since", "since must be an ISO 8601 time")
-            # `time` is ms_to_iso text, so it compares as a string; rows from before the column
+            # `time` is ms_to_iso text (this format), so it compares as a string; rows from before the column
             # was kept fall back to the record time in the same format
             bounds += " AND COALESCE(time, strftime('%Y-%m-%dT%H:%M:%fZ', created, 'unixepoch')) >= ?"
             args.append(cutoff)
