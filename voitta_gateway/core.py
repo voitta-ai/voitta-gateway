@@ -13,6 +13,7 @@ import logging
 import mimetypes
 import re
 import time
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -866,7 +867,8 @@ class Gateway:
                     raise ApiError(422, "bad_blocks", "a blocks part needs a non-empty blocks list")
 
     async def history(self, cid: str, thread: str | None, limit: int, consumer: str | None = None,
-                      unaddressed: bool = False) -> list[dict]:
+                      unaddressed: bool = False, before: str | None = None,
+                      since: str | None = None) -> list[dict]:
         """Recent messages of a conversation (or one thread), straight from the platform."""
         row = self.store.conversation_row(cid)
         if not row:
@@ -874,7 +876,9 @@ class Gateway:
         self.check_scope(consumer, row["channel"], json.loads(row["platform_key"]), row["kind"])
         adapter = self.adapter(row["channel"])
         if not adapter.capabilities.get("history"):
-            return self._recorded_history(row, limit, unaddressed)
+            return self._recorded_history(row, limit, unaddressed, before, since)
+        if before or since:
+            raise ApiError(422, "unsupported", "before and since are for recorded history (Signal) only")
         thread_pid = None
         if thread:
             m = self.store.message(thread)
@@ -891,19 +895,49 @@ class Gateway:
             it["person_id"] = self.identity.lookup(row["channel"], it["sender"].get("id"))
         return items
 
-    def _recorded_history(self, conv, limit: int, unaddressed: bool = False) -> list[dict]:
+    def _recorded_history(self, conv, limit: int, unaddressed: bool = False, before: str | None = None,
+                          since: str | None = None) -> list[dict]:
         """History the gateway kept itself, for platforms without a history API (Signal): what it
         received from senders it let through and what it sent, since it started recording.
 
         `unaddressed`: also the group messages that addressed no one, as `{"unaddressed": true,
         "time", "sender": {"kind", "agent"}}` with no words and no sender id, so a consumer can
-        tell whether a person spoke since its last answer."""
+        tell whether a person spoke since its last answer.
+
+        `before`: a message_id in this conversation; only messages older than it, to page back
+        (pass the oldest message_id of the previous page). `since`: an ISO 8601 time (no offset
+        means UTC); only messages sent at or after it, by the message's own `time` (a Signal
+        message can arrive hours late), so a day's history is one call that stops there."""
+        bounds, args = "", []
+        if before:
+            m = self.store.one("SELECT created, rowid FROM messages WHERE id=? AND conversation_id=?",
+                               before, conv["id"])
+            if not m:
+                raise ApiError(422, "bad_before", "before must be a message_id in this conversation")
+            # rowid breaks ties on `created`, so no row is skipped between pages
+            bounds += " AND (created < ? OR (created = ? AND rowid < ?))"
+            args += [m["created"], m["created"], m["rowid"]]
+        if since:
+            try:
+                t = datetime.fromisoformat(since)
+                # whole milliseconds, rounded up, so the cutoff never moves earlier
+                t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+                if t.microsecond % 1000:          # exact: datetime arithmetic, no floats
+                    t += timedelta(microseconds=1000 - t.microsecond % 1000)
+                cutoff = t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            except (ValueError, OverflowError, OSError):
+                raise ApiError(422, "bad_since", "since must be an ISO 8601 time")
+            # `time` is ms_to_iso text (this format), so it compares as a string; rows from before the column
+            # was kept fall back to the record time in the same format
+            bounds += " AND COALESCE(time, strftime('%Y-%m-%dT%H:%M:%fZ', created, 'unixepoch')) >= ?"
+            args.append(cutoff)
         adapter = self.adapter(conv["channel"])
         me = getattr(adapter, "me", adapter.account)                # the ACI, as in events and platform ids
         extra = " OR (direction='in' AND status='unaddressed')" if unaddressed else ""
         rows = self.store.q("SELECT * FROM messages WHERE conversation_id=? AND ((parts IS NOT NULL"
                             " AND (direction='in' OR platform_id IS NOT NULL))" + extra + ")"  # ours, once sent
-                            " ORDER BY created DESC LIMIT ?", conv["id"], max(1, min(int(limit), 200)))
+                            + bounds + " ORDER BY created DESC, rowid DESC LIMIT ?",
+                            conv["id"], *args, max(1, min(int(limit), 200)))
         out = []
         for r in reversed(rows):
             if r["parts"] is None:                                  # unaddressed: that, when, and what kind
