@@ -143,6 +143,7 @@ POST /v1/messages                     {to, parts[], reply_to?, idempotency_key?}
 POST /v1/messages/{id}/edit|delete|reactions
 POST /v1/conversations/{id}/typing    {on}
 GET  /v1/conversations/{id}/history  ?thread=<message_id>&limit=25   (Slack)
+                                      ?before=<message_id>&since=<iso>&limit=200 (Signal)
 POST /v1/attachments                  raw body (+ X-Filename)  ·  GET /v1/attachments/{id}
 GET  /v1/events                       SSE; resume with Last-Event-ID or ?after=evt_N (after=now)
 GET  /v1/events/poll                  ?after=&types=message.*,call.*&wait=10
@@ -272,7 +273,8 @@ adapters:
   React, edit or delete by `message_id`; the gateway keeps the platform ids.
 - **Signal history** is the gateway's own record (Signal has no history API): the messages it
   delivered as events and the ones it sent, kept current through edits and deletes, from the time
-  it started recording. Group chatter that did not address the agent is not kept.
+  it started recording. Group chatter that did not address the agent is not kept. Page back with
+  `before=<oldest message_id>`; bound a day with `since=<ISO time>`. Each page is at most 200.
 - **Identity**: trust checks key on `sender.id` (an ACI on Signal). `person_id` comes from the
   operator's `persons:` map in gateway.yaml and is for correlation; it is on every message,
   reaction, edit, delete, held and status event (status: the other side of a direct conversation).

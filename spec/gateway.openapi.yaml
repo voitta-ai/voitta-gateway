@@ -426,6 +426,20 @@ paths:
             UnaddressedMessage entries with no words and no sender id, so a consumer can tell
             whether a person spoke since its last answer.
           schema: {type: boolean, default: false}
+        - name: before
+          in: query
+          description: >-
+            Recorded history only (Signal): a message_id in this conversation; only messages older
+            than it. Pass the oldest message_id of the previous page to page back. 422 bad_before
+            for an id from elsewhere; 422 unsupported on a platform history API (Slack).
+          schema: {type: string}
+        - name: since
+          in: query
+          description: >-
+            Recorded history only (Signal): an ISO 8601 time, UTC when it has no offset; only
+            messages at or after it. 422 bad_since if unparseable; 422 unsupported on a platform
+            history API (Slack).
+          schema: {type: string, format: date-time}
       responses:
         "200":
           description: ok
