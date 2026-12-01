@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import mimetypes
 import re
 import time
@@ -920,12 +921,15 @@ class Gateway:
         if since:
             try:
                 t = datetime.fromisoformat(since)
-            except ValueError:
+                # whole milliseconds, rounded up, so the cutoff never moves earlier
+                cutoff = ms_to_iso(math.ceil((t if t.tzinfo else t.replace(tzinfo=timezone.utc))
+                                             .timestamp() * 1000))
+            except (ValueError, OverflowError, OSError):
                 raise ApiError(422, "bad_since", "since must be an ISO 8601 time")
             # `time` is ms_to_iso text, so it compares as a string; rows from before the column
             # was kept fall back to the record time in the same format
             bounds += " AND COALESCE(time, strftime('%Y-%m-%dT%H:%M:%fZ', created, 'unixepoch')) >= ?"
-            args.append(ms_to_iso((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() * 1000))
+            args.append(cutoff)
         adapter = self.adapter(conv["channel"])
         me = getattr(adapter, "me", adapter.account)                # the ACI, as in events and platform ids
         extra = " OR (direction='in' AND status='unaddressed')" if unaddressed else ""
