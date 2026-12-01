@@ -437,7 +437,7 @@ paths:
           in: query
           description: >-
             Recorded history only (Signal): an ISO 8601 time, UTC when it has no offset; only
-            messages at or after it. 422 bad_since if unparseable; 422 unsupported on a platform
+            messages sent at or after it (by the message's `time`, not when it arrived). 422 bad_since if unparseable; 422 unsupported on a platform
             history API (Slack).
           schema: {type: string, format: date-time}
       responses:

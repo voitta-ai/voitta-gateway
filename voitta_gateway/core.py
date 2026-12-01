@@ -906,27 +906,32 @@ class Gateway:
 
         `before`: a message_id in this conversation; only messages older than it, to page back
         (pass the oldest message_id of the previous page). `since`: an ISO 8601 time (no offset
-        means UTC); only messages at or after it, so a day's history is one call that stops there."""
+        means UTC); only messages sent at or after it, by the message's own `time` (a Signal
+        message can arrive hours late), so a day's history is one call that stops there."""
         bounds, args = "", []
         if before:
-            m = self.store.message(before)
-            if not m or m["conversation_id"] != conv["id"]:
+            m = self.store.one("SELECT created, rowid FROM messages WHERE id=? AND conversation_id=?",
+                               before, conv["id"])
+            if not m:
                 raise ApiError(422, "bad_before", "before must be a message_id in this conversation")
-            bounds += " AND created < ?"
-            args.append(m["created"])
+            # rowid breaks ties on `created`, so no row is skipped between pages
+            bounds += " AND (created < ? OR (created = ? AND rowid < ?))"
+            args += [m["created"], m["created"], m["rowid"]]
         if since:
             try:
                 t = datetime.fromisoformat(since)
             except ValueError:
                 raise ApiError(422, "bad_since", "since must be an ISO 8601 time")
-            bounds += " AND created >= ?"
-            args.append((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp())
+            # `time` is ms_to_iso text, so it compares as a string; rows from before the column
+            # was kept fall back to the record time in the same format
+            bounds += " AND COALESCE(time, strftime('%Y-%m-%dT%H:%M:%fZ', created, 'unixepoch')) >= ?"
+            args.append(ms_to_iso((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() * 1000))
         adapter = self.adapter(conv["channel"])
         me = getattr(adapter, "me", adapter.account)                # the ACI, as in events and platform ids
         extra = " OR (direction='in' AND status='unaddressed')" if unaddressed else ""
         rows = self.store.q("SELECT * FROM messages WHERE conversation_id=? AND ((parts IS NOT NULL"
                             " AND (direction='in' OR platform_id IS NOT NULL))" + extra + ")"  # ours, once sent
-                            + bounds + " ORDER BY created DESC LIMIT ?",
+                            + bounds + " ORDER BY created DESC, rowid DESC LIMIT ?",
                             conv["id"], *args, max(1, min(int(limit), 200)))
         out = []
         for r in reversed(rows):
