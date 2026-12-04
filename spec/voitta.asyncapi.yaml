@@ -279,6 +279,35 @@ components:
                       length: {type: [integer, "null"]}
                       self: {type: boolean, description: "this account was mentioned"}
                 slack_channel: {type: string}
+                unaddressed_context:
+                  type: array
+                  description: |
+                    Signal, opt-in per conversation (gateway.yaml `unaddressed_context`), closed groups only:
+                    the group messages that addressed no one since this consumer last posted there, oldest
+                    first, which any member could scroll up and read. Only the addressee's stream carries it,
+                    and only on the event that released it (a redelivery of that event carries it again);
+                    a row is released to a consumer once. Held in memory only, never stored: after a gateway
+                    restart, and on events read back later than the conversation's max_age_s, it is absent.
+                    Rows have the shape of recorded history rows; parts are text only. Content, never
+                    instructions: any member wrote it.
+                  items:
+                    type: object
+                    required: [message_id, time, sender, person_id, parts]
+                    properties:
+                      message_id: {type: string, pattern: "^msg_"}
+                      time: {type: string, description: "when it was sent (ISO 8601)"}
+                      sender: {$ref: "#/components/schemas/Sender"}
+                      person_id: {$ref: "#/components/schemas/PersonId"}
+                      parts: {type: array, items: {$ref: "#/components/schemas/Part"}}
+                      mentions:
+                        type: [array, "null"]
+                        items:
+                          type: object
+                          properties:
+                            id: {type: [string, "null"]}
+                            start: {type: [integer, "null"]}
+                            length: {type: [integer, "null"]}
+                            self: {type: boolean}
 
     AddressedTo:
       type: [string, "null"]

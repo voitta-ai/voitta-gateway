@@ -19,6 +19,7 @@ import httpx
 
 from .adapters.base import CallAdapter, Inbound, MessagingAdapter, NotMember, Unsupported
 from .config import Config, is_account
+from .context import UnaddressedBuffer
 from .events import EventLog, matches, ms_to_iso
 from .store import Store, new_id
 
@@ -100,6 +101,7 @@ class Gateway:
         self.calls = None         # set by app wiring (calls.CallManager)
         self._speech_http: httpx.AsyncClient | None = None
         self.start_tasks: list[asyncio.Task] = []
+        self.unaddressed = UnaddressedBuffer()     # memory only (#29): never stored, gone on restart
 
     def source(self, channel: str) -> str:
         return f"/gateway/{channel}"
@@ -353,9 +355,17 @@ class Gateway:
         hit = getattr(self, "_openness", {}).get(label)
         return bool(hit) and time.time() - hit[0] < self._OPENNESS_TTL and not hit[1]
 
+    def _forget_openness(self, label: str) -> None:
+        """A failed or refused read is not "still closed": members are not admitted, and the
+        group's buffered unaddressed text is dropped."""
+        getattr(self, "_openness", {}).pop(label, None)
+        self.unaddressed.drop_group(label)
+
     async def _openness_loop(self) -> None:
-        """Re-read every `admit: members` group's openness, every _OPENNESS_EVERY seconds."""
-        labels = [l for l, c in self.cfg.conversations.items() if c.admit == "members"]
+        """Re-read the openness of every `admit: members` group and every group that holds
+        unaddressed text (#29), every _OPENNESS_EVERY seconds."""
+        labels = [l for l, c in self.cfg.conversations.items()
+                  if c.admit == "members" or c.unaddressed_context is not None]
         unreadable: set[str] = set()
         while labels:
             failed = False
@@ -365,10 +375,10 @@ class Gateway:
                 except Exception as exc:          # noqa: BLE001 -- unknown admits no one by membership
                     failed = True
                     if label in getattr(self, "_openness", {}) or label not in unreadable:
-                        log.warning("group %s: could not read its openness (%s); members not admitted",
+                        log.warning("group %s: could not read its openness (%s); treated as not closed",
                                     label, type(exc).__name__)   # once per change, not every 2 s
                     unreadable.add(label)
-                    getattr(self, "_openness", {}).pop(label, None)
+                    self._forget_openness(label)
                 else:
                     unreadable.discard(label)
             # Soon again after a failure: at startup signal-cli is not connected yet.
@@ -380,6 +390,11 @@ class Gateway:
         if not hasattr(self, "_openness"):
             self._openness = {}
         self._openness[label] = (time.time(), list(info["open"]))
+        if conv.unaddressed_context is not None:
+            if info["open"]:
+                self.unaddressed.drop_group(label)                # an open group holds nothing
+            else:
+                self.unaddressed.saw_members(label, info["members"])
         return info
 
     async def members(self, label: str, consumer: str | None) -> dict:
@@ -392,7 +407,7 @@ class Gateway:
             try:
                 info = await self._group_info(label)
             except Exception:
-                getattr(self, "_openness", {}).pop(label, None)   # a failed read is not "still closed"
+                self._forget_openness(label)                      # a failed read is not "still closed"
                 raise
         except Unsupported as exc:
             raise ApiError(422, "unsupported", str(exc))
@@ -557,6 +572,10 @@ class Gateway:
             # so a consumer can tell "a person spoke here since" without the words or who it was.
             self.store.set_message(mid, status="unaddressed", time=ms_to_iso(m.time_ms),
                                    sender=json.dumps(self._kind_of(m.sender, person)))
+            if self.allowed(m.channel, m.sender["id"], person, m.conversation_key, m.kind):
+                # Not a held sender's: their words reach no consumer until an admin approves them
+                self._hold_unaddressed(m.channel, m.conversation_key, mid, ms_to_iso(m.time_ms),
+                                       m.sender, person, m.parts, (m.extra or {}).get("mentions"))
             return None
         if data["addressed_to"]:
             self.store.set_message(mid, consumer=data["addressed_to"])   # its edits and reactions follow it
@@ -571,8 +590,10 @@ class Gateway:
                                       subject=cid, time=ms_to_iso(m.time_ms))
         await self._transcribe(data["parts"])                     # only for senders we let through
         self._record(data, ms_to_iso(m.time_ms))
-        return self.events.append("message.received", self.source(m.channel), data,
-                                  subject=cid, time=ms_to_iso(m.time_ms))
+        return self._released(self.events.append("message.received", self.source(m.channel), data,
+                                                 subject=cid, time=ms_to_iso(m.time_ms)),
+                              m.channel, m.conversation_key, m.kind, cid, data["addressed_to"],
+                              [m.sender.get("id"), m.sender.get("number")])
 
     def inbound_interaction(self, channel: str, key: dict, kind: str, sender_id: str,
                             target_platform: str | None, action: dict, time_ms: int) -> None:
@@ -651,6 +672,9 @@ class Gateway:
             named = (getattr(getattr(self.cfg.adapters, channel, None), "groups", None) == "names"
                      and self._named(self._readers(self.serving(channel, key, kind)), text))
             if not (addressed or named):
+                label = self.listed(channel, key)
+                if label:                                         # what an agent will be shown is the edit
+                    self.unaddressed.edit(label, row["id"], self._texts(parts), mentions)
                 return                                            # still addressed to no one
             data = {"message_id": row["id"], "conversation_id": cid, "channel": channel,
                     "conversation_kind": kind, "sender": {"kind": "human", **(sender or {}), "id": sender_id},
@@ -660,8 +684,13 @@ class Gateway:
                     **self.addressing(channel, key, kind, text)}
             self.store.set_message(row["id"], status="received", consumer=data["addressed_to"] or None)
             self._record(data, ms_to_iso(time_ms))
-            self.events.append("message.received", self.source(channel), data,
-                               subject=cid, time=ms_to_iso(time_ms))
+            label = self.listed(channel, key)
+            if label:                                             # it goes out on its own now
+                self.unaddressed.drop(label, row["id"])
+            self._released(self.events.append("message.received", self.source(channel), data,
+                                              subject=cid, time=ms_to_iso(time_ms)),
+                           channel, key, kind, cid, data["addressed_to"],
+                           [sender_id, (sender or {}).get("number")])
             return
         if row and row["parts"] is not None:
             self.store.set_message(row["id"], parts=json.dumps(parts), mentions=json.dumps(mentions or []))
@@ -678,6 +707,59 @@ class Gateway:
         p = self.cfg.persons.get(person or "")
         return {"kind": sender.get("kind", "human"), "agent": bool(p and p.agent)}
 
+    # ---------------------------------------------------------------- unaddressed context (#29)
+    def _context_conf(self, channel: str, key: dict, kind: str):
+        """(label, bounds) of a group that opted in to unaddressed context, else (None, None)."""
+        label = self.listed(channel, key) if kind == "group" else None
+        conf = self.cfg.conversations[label].unaddressed_context if label else None
+        return (label, conf) if conf is not None else (None, None)
+
+    @staticmethod
+    def _texts(parts: list[dict]) -> list[dict]:
+        """Only the text: files, stickers and polls stay out of memory and out of the prompt."""
+        return [p for p in parts or [] if p.get("type") == "text" and p.get("text")]
+
+    def _hold_unaddressed(self, channel: str, key: dict, mid: str, at: str, sender: dict,
+                          person: str | None, parts: list[dict], mentions: list[dict] | None) -> None:
+        label, conf = self._context_conf(channel, key, "group")
+        if label is None:
+            return
+        if not self._seen_closed(label):
+            self.unaddressed.drop_group(label)                    # open or unknown: hold nothing
+            return
+        texts = self._texts(parts)
+        if not texts:
+            return
+        # The shape of a recorded history row, so a consumer renders it with the code it has
+        self.unaddressed.add(label, {"message_id": mid, "time": at, "sender": dict(sender),
+                                     "person_id": person, "parts": texts, "mentions": mentions},
+                             conf.max_messages, conf.max_age_s)
+
+    def _released(self, event: dict, channel: str, key: dict, kind: str, cid: str,
+                  consumer: str | None, asker: list[str | None]) -> dict:
+        """Hand an addressed event the group's buffered unaddressed text, for its addressee only.
+        The rows ride beside the stored event, never in it (`with_context`)."""
+        label, conf = self._context_conf(channel, key, kind)
+        if label is None or not consumer or not self._agent(consumer):
+            return event                                          # every consumer, or admin only: no one in particular
+        if not self._seen_closed(label):
+            self.unaddressed.drop_group(label)
+            return event
+        last = self.store.one("SELECT MAX(created) AS t FROM messages WHERE conversation_id=?"
+                              " AND direction='out' AND consumer=?", cid, consumer)
+        rows = self.unaddressed.take(label, consumer, [a for a in asker if a], last["t"] if last else None,
+                                     conf.max_messages, conf.max_age_s)
+        self.unaddressed.attach(event["id"], label, consumer, rows)
+        return event
+
+    def with_context(self, event: dict, consumer: str | None) -> dict:
+        """The event as `consumer` receives it: with `unaddressed_context` when the event
+        released buffered rows to it. A copy; the stored event never holds them."""
+        rows = self.unaddressed.released(event["id"], consumer)
+        if rows is None:
+            return event
+        return {**event, "data": {**event["data"], "unaddressed_context": rows}}
+
     def inbound_delete(self, channel: str, key: dict, kind: str, sender_id: str,
                        target_platform: str, time_ms: int) -> None:
         k = self._known(channel, key, kind, sender_id)
@@ -692,6 +774,9 @@ class Gateway:
             # edit can bring it back.
             if row:
                 self.store.set_message(row["id"], status="deleted", sender=None)
+                label = self.listed(channel, key)
+                if label:
+                    self.unaddressed.drop(label, row["id"])
             return
         if row:
             self.store.set_message(row["id"], parts=None, mentions=None)   # a mention is who was named: gone with the text
@@ -1082,7 +1167,7 @@ class Gateway:
         except NotMember as e:
             raise ApiError(409, "not_member", str(e))
         except Exception as e:
-            getattr(self, "_openness", {}).pop(label, None)
+            self._forget_openness(label)
             raise ApiError(503, "unavailable", type(e).__name__)
         if info["open"]:
             raise ApiError(409, "group_open", "refused, the group is not closed: " + "; ".join(info["open"]))

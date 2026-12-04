@@ -222,6 +222,20 @@ adapters:
   needs approval), or members other than admins can add members. A consumer can refuse to serve
   an open group. `persons` entries take `agent: true` for other agents, so a consumer can limit
   how often it answers them.
+- **What was said before the agent was asked (Signal only, opt-in).** A group message that
+  addresses no one reaches no agent, so "@ada see above" finds nothing above. With
+  `unaddressed_context: {}` on a conversation (bounds `max_messages`, default 50, and
+  `max_age_s`, default 7200), the gateway holds that text in memory while the group is seen
+  closed (re-read like `admit: members`, every 30 s), and the next `message.received` addressed
+  to a consumer carries `unaddressed_context`: the messages since that consumer last posted in
+  the group, oldest first, each `{message_id, time, sender, person_id, parts, mentions}` like a
+  recorded history row, text parts only. Anyone in a closed group can scroll up to read them.
+  The text is never written down: not in the database, not in the stored event (the field is
+  added as each event is delivered, to its addressee's stream only, never to admin tokens), not in
+  a log, so a restart forgets it. An open group, or one whose state cannot be read, holds
+  nothing and drops what it held. A row goes to a consumer once; edits and deletes change or
+  remove it; senders who would be held are not kept; a member the gateway saw join after a
+  message does not get that message. `history` stays words-free for this chatter.
 - **`/help`.** On a shared account one sender name hides several agents, so the gateway answers
   a message that is exactly `/help` itself, from senders it lets through: the agents serving that
   conversation, each with its `about` line and how to reach it, then "Say /help <agent-name> to
@@ -274,7 +288,8 @@ adapters:
   React, edit or delete by `message_id`; the gateway keeps the platform ids.
 - **Signal history** is the gateway's own record (Signal has no history API): the messages it
   delivered as events and the ones it sent, kept current through edits and deletes, from the time
-  it started recording. Group chatter that did not address the agent is not kept. Page back with
+  it started recording. Group chatter that did not address the agent is not kept (see
+  `unaddressed_context` above for the in-memory exception). Page back with
   `before=<oldest message_id>`; bound a day with `since=<ISO time>`. Each page is at most 200.
 - **Identity**: trust checks key on `sender.id` (an ACI on Signal). `person_id` comes from the
   operator's `persons:` map in gateway.yaml and is for correlation; it is on every message,
