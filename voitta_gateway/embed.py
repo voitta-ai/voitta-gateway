@@ -125,7 +125,7 @@ class Embedded:
                 if self.gw._agent(self.consumer) and e["data"].get("addressed_to") not in (None, self.consumer):
                     continue                              # another agent's, as the service's stream filters it
                 try:
-                    await callback(e)
+                    await callback(self.gw.with_context(e, self.consumer))
                 except Exception:
                     log.exception("on_event callback failed on %s", e["id"])
 

@@ -232,7 +232,10 @@ def build_api(gw: Gateway) -> FastAPI:
         """A consumer's events: its type patterns, and on a shared account only what is addressed to it
         (#1 item 3). `addressed_to` absent or null means every consumer; admin tokens see everything."""
         wanted = [t.strip() for t in types.split(",")] if types else None
-        return [e for e in events if matches(e["type"], p.events) and (not wanted or matches(e["type"], wanted))
+        # with_context: the unaddressed text an event released to this consumer (#29), added
+        # here because it is held in memory only and never stored with the event
+        return [gw.with_context(e, p.name) for e in events
+                if matches(e["type"], p.events) and (not wanted or matches(e["type"], wanted))
                 and (e["data"].get("addressed_to") in (None, p.name) or "admin" in p.scopes)]
 
     @app.get("/v1/events/poll")
