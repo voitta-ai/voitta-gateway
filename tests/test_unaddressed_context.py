@@ -66,6 +66,11 @@ async def ask(gw, fake, ts, who=PERSON, headers=ADA):
     await fake.receive(envelope(who, ts, dataMessage={
         "timestamp": ts, "message": "￼ see above", "groupInfo": GROUP,
         "mentions": [{"uuid": fake.aci, "start": 0, "length": 1}]}))
+    return await fetch(gw, ts, headers)
+
+
+async def fetch(gw, ts, headers=ADA):
+    """The message.received with this timestamp, read (again) from the start of the log."""
     for _ in range(100):
         r = await gw.client.get("/v1/events/poll", params={"after": "evt_0", "limit": 1000}, headers=headers)
         for e in r.json()["events"]:
@@ -231,3 +236,23 @@ async def test_nothing_from_before_the_asker_joined(gateway, fake):
         await asyncio.sleep(0.05)
     await chatter(fake, 7002, "after they joined")
     assert texts(await ask(gw, fake, 7003, who=LATE)) == ["after they joined"]
+
+
+async def test_replay_after_eviction_delete_and_expiry(gateway, fake):
+    """A redelivered event carries only what is still current: a row deleted after the buffer
+    evicted it, or older than max_age_s in a group gone quiet, is not served again."""
+    closed_group(fake)
+    gw = await gateway(config(fake, context={"max_messages": 1, "max_age_s": 1.0}))
+    await up(gw, fake)
+    await seen(gw)
+    await chatter(fake, 8001, "deleted after eviction")
+    assert texts(await ask(gw, fake, 8002)) == ["deleted after eviction"]
+    await chatter(fake, 8003, "evicts the first")             # max_messages 1: the first leaves the buffer
+    await fake.receive(envelope(PERSON, 8004, dataMessage={"timestamp": 8004, "groupInfo": GROUP,
+                                                         "remoteDelete": {"timestamp": 8001}}))
+    await asyncio.sleep(0.2)
+    assert texts(await fetch(gw, 8002)) == []
+
+    assert texts(await ask(gw, fake, 8005)) == ["evicts the first"]
+    await asyncio.sleep(1.2)                                  # nothing new arrives: no prune runs
+    assert texts(await fetch(gw, 8005)) == []

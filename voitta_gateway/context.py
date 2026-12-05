@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 class _Snapshot:
     label: str
     consumer: str
-    at: float
+    max_age_s: float
     rows: list[dict]
 
 
@@ -77,29 +77,42 @@ class UnaddressedBuffer:
             return
         cutoff = time.time() - max_age_s
         g.rows = [r for r in g.rows if r["_at"] >= cutoff][-max_messages:]
-        # Snapshots go by the same age bound, so a redelivery of an event within it still
-        # carries what the event released, and nothing is kept longer than the buffer would.
-        for eid in [e for e, s in self._snapshots.items() if s.label == label and s.at < cutoff]:
-            del self._snapshots[eid]
+        self._expire()
+
+    def _expire(self) -> None:
+        """Snapshots keep each row only as long as the buffer would, by the row's own arrival:
+        a redelivery within that bound still carries it, and nothing outlives max_age_s because
+        an idle group never prunes. Run on every add, take and delivery."""
+        now = time.time()
+        for eid, snap in list(self._snapshots.items()):
+            snap.rows = [r for r in snap.rows if r["_at"] >= now - snap.max_age_s and not r.get("_gone")]
+            if not snap.rows:
+                del self._snapshots[eid]
+
+    def _held(self, label: str, message_id: str) -> list[dict]:
+        """Every copy of a message held for a group: in the buffer, and in snapshots, which keep
+        rows the buffer has already evicted by count."""
+        refs = [r for r in self._group(label).rows if r["message_id"] == message_id]
+        refs += [r for s in self._snapshots.values() if s.label == label
+                 for r in s.rows if r["message_id"] == message_id]
+        return refs
 
     def edit(self, label: str, message_id: str, parts: list[dict], mentions: list[dict] | None) -> None:
-        """A buffered message was edited: the buffer, and any snapshot holding it, now reads the
-        new text. The row object is shared, so one update covers both."""
-        for r in self._group(label).rows:
-            if r["message_id"] == message_id:
-                r["parts"] = parts
-                r["mentions"] = mentions
-                if not parts:                                 # an edit down to no text: nothing left to show
-                    self.drop(label, message_id)
-                return
+        """A buffered message was edited: the buffer, and any snapshot holding it (even one whose
+        row the buffer has evicted), now reads the new text."""
+        if not parts:                                         # an edit down to no text: nothing left to show
+            self.drop(label, message_id)
+            return
+        for r in self._held(label, message_id):
+            r["parts"] = parts
+            r["mentions"] = mentions
 
     def drop(self, label: str, message_id: str) -> None:
         """A buffered message was deleted, or now addressed someone and went out on its own. It
         leaves the buffer and every snapshot not yet fetched."""
+        for r in self._held(label, message_id):
+            r["_gone"] = True
         g = self._group(label)
-        for r in g.rows:
-            if r["message_id"] == message_id:
-                r["_gone"] = True
         g.rows = [r for r in g.rows if r["message_id"] != message_id]
 
     def drop_group(self, label: str) -> None:
@@ -136,14 +149,16 @@ class UnaddressedBuffer:
         g.released[consumer] = max(g.released.get(consumer, 0), g.rows[-1]["_seq"])
         return out
 
-    def attach(self, event_id: str, label: str, consumer: str, rows: list[dict]) -> None:
+    def attach(self, event_id: str, label: str, consumer: str, rows: list[dict], max_age_s: float) -> None:
         if rows:
-            self._snapshots[event_id] = _Snapshot(label, consumer, time.time(), rows)
+            self._snapshots[event_id] = _Snapshot(label, consumer, max_age_s, rows)
 
     def released(self, event_id: str, consumer: str | None) -> list[dict] | None:
         """What an event released, for its addressee only, as history rows. None: nothing."""
+        if event_id not in self._snapshots:
+            return None
+        self._expire()
         s = self._snapshots.get(event_id)
         if s is None or consumer != s.consumer:
             return None
-        rows = [{k: v for k, v in r.items() if not k.startswith("_")} for r in s.rows if not r.get("_gone")]
-        return rows or None
+        return [{k: v for k, v in r.items() if not k.startswith("_")} for r in s.rows]

@@ -749,7 +749,7 @@ class Gateway:
                               " AND direction='out' AND consumer=?", cid, consumer)
         rows = self.unaddressed.take(label, consumer, [a for a in asker if a], last["t"] if last else None,
                                      conf.max_messages, conf.max_age_s)
-        self.unaddressed.attach(event["id"], label, consumer, rows)
+        self.unaddressed.attach(event["id"], label, consumer, rows, conf.max_age_s)
         return event
 
     def with_context(self, event: dict, consumer: str | None) -> dict:
