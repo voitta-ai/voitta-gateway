@@ -128,6 +128,8 @@ async def test_released_to_the_addressed_turn(gateway, fake):
     r = await gw.client.post("/v1/messages", headers=ADA, json={
         "to": {"conversation": "group1"}, "parts": [{"type": "text", "text": "on it"}]})
     assert r.status_code == 202
+    await gw.wait_event("message.status", pred=lambda e: e["data"]["message_id"] == r.json()["message_id"]
+                        and e["data"]["status"] == "sent")             # the group has seen it
     await chatter(fake, 1008, "after the reply")
     assert texts(await ask(gw, fake, 1009)) == ["after the reply"]
 
@@ -256,3 +258,15 @@ async def test_replay_after_eviction_delete_and_expiry(gateway, fake):
     assert texts(await ask(gw, fake, 8005)) == ["evicts the first"]
     await asyncio.sleep(1.2)                                  # nothing new arrives: no prune runs
     assert texts(await fetch(gw, 8005)) == []
+
+
+async def test_unsent_post_does_not_move_the_cutoff(gateway, fake):
+    """A reply that never reached the group (queued, or failed for good) is not a post there."""
+    closed_group(fake)
+    gw = await gateway(config(fake))
+    await up(gw, fake)
+    await seen(gw)
+    await chatter(fake, 9001, "said before the failed reply")
+    cid = gw.gw.store.conversation("signal", {"group": "GROUP1"}, "group")
+    gw.gw.store.add_message(cid, "out", None, "failed", consumer="ada")    # no platform id: never sent
+    assert texts(await ask(gw, fake, 9002)) == ["said before the failed reply"]

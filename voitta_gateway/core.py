@@ -745,8 +745,11 @@ class Gateway:
         if not self._seen_closed(label):
             self.unaddressed.drop_group(label)
             return event
+        # A post the platform took (it has a platform id): a queued or failed send was never
+        # seen by the group, so the chatter before it is still news to the agent
         last = self.store.one("SELECT MAX(created) AS t FROM messages WHERE conversation_id=?"
-                              " AND direction='out' AND consumer=?", cid, consumer)
+                              " AND direction='out' AND consumer=? AND platform_id IS NOT NULL",
+                              cid, consumer)
         rows = self.unaddressed.take(label, consumer, [a for a in asker if a], last["t"] if last else None,
                                      conf.max_messages, conf.max_age_s)
         self.unaddressed.attach(event["id"], label, consumer, rows, conf.max_age_s)
