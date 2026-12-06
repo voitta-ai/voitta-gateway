@@ -758,6 +758,14 @@ class Gateway:
     def with_context(self, event: dict, consumer: str | None) -> dict:
         """The event as `consumer` receives it: with `unaddressed_context` when the event
         released buffered rows to it. A copy; the stored event never holds them."""
+        label = self.unaddressed.label_of(event["id"])
+        if label is None:
+            return event
+        if not self._seen_closed(label):
+            # Closedness is checked again at every delivery, not only at release: a redelivery
+            # after the group opened, or after its last read went stale, carries nothing
+            self.unaddressed.drop_group(label)
+            return event
         rows = self.unaddressed.released(event["id"], consumer)
         if rows is None:
             return event

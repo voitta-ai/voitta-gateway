@@ -270,3 +270,26 @@ async def test_unsent_post_does_not_move_the_cutoff(gateway, fake):
     cid = gw.gw.store.conversation("signal", {"group": "GROUP1"}, "group")
     gw.gw.store.add_message(cid, "out", None, "failed", consumer="ada")    # no platform id: never sent
     assert texts(await ask(gw, fake, 9002)) == ["said before the failed reply"]
+
+
+async def test_redelivery_rechecks_closedness(gateway, fake, monkeypatch):
+    closed_group(fake)
+    gw = await gateway(config(fake))
+    await up(gw, fake)
+    await seen(gw)
+    await chatter(fake, 10001, "shown while closed")
+    assert texts(await ask(gw, fake, 10002)) == ["shown while closed"]
+    monkeypatch.setattr(Gateway, "_OPENNESS_TTL", 0.0)       # every read is now stale: unknown
+    assert texts(await fetch(gw, 10002)) == []
+
+
+async def test_asker_missing_from_the_roster_leaves_the_rows(gateway, fake):
+    """An allowlisted sender the last member read did not list gets nothing, and does not use
+    up what a member asking next is owed."""
+    closed_group(fake)                                       # LATE is allowlisted, not in the roster
+    gw = await gateway(config(fake))
+    await up(gw, fake)
+    await seen(gw)
+    await chatter(fake, 11001, "owed to the next member")
+    assert texts(await ask(gw, fake, 11002, who=LATE)) == []
+    assert texts(await ask(gw, fake, 11003)) == ["owed to the next member"]

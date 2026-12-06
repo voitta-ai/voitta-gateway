@@ -139,19 +139,24 @@ class UnaddressedBuffer:
             return []
         keys = [a for a in asker if a]
         if not any(k in g.members for k in keys):
-            out = []                                          # not a member as of the last read
-        else:
-            joined = max((g.joined[k] for k in keys if k in g.joined), default=None)
-            mark = g.released.get(consumer, 0)
-            out = [r for r in g.rows if r["_seq"] > mark
-                   and (last_post is None or r["_at"] > last_post)
-                   and (joined is None or r["_at"] >= joined)]
+            # Not a member as of the last read: nothing for them, and the watermark stays, so a
+            # member asking next still gets what this asker could not be shown
+            return []
+        joined = max((g.joined[k] for k in keys if k in g.joined), default=None)
+        mark = g.released.get(consumer, 0)
+        out = [r for r in g.rows if r["_seq"] > mark
+               and (last_post is None or r["_at"] > last_post)
+               and (joined is None or r["_at"] >= joined)]
         g.released[consumer] = max(g.released.get(consumer, 0), g.rows[-1]["_seq"])
         return out
 
     def attach(self, event_id: str, label: str, consumer: str, rows: list[dict], max_age_s: float) -> None:
         if rows:
             self._snapshots[event_id] = _Snapshot(label, consumer, max_age_s, rows)
+
+    def label_of(self, event_id: str) -> str | None:
+        s = self._snapshots.get(event_id)
+        return s.label if s else None
 
     def released(self, event_id: str, consumer: str | None) -> list[dict] | None:
         """What an event released, for its addressee only, as history rows. None: nothing."""
