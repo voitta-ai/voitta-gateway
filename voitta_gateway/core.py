@@ -394,7 +394,8 @@ class Gateway:
             if info["open"]:
                 self.unaddressed.drop_group(label)                # an open group holds nothing
             else:
-                self.unaddressed.saw_members(label, info["members"])
+                self.unaddressed.saw_members(label, info["members"], conv.unaddressed_context.max_messages,
+                                             conv.unaddressed_context.max_age_s)
         return info
 
     async def members(self, label: str, consumer: str | None) -> dict:
@@ -752,7 +753,7 @@ class Gateway:
                               cid, consumer)
         rows = self.unaddressed.take(label, consumer, [a for a in asker if a], last["t"] if last else None,
                                      conf.max_messages, conf.max_age_s)
-        self.unaddressed.attach(event["id"], label, consumer, rows, conf.max_age_s)
+        self.unaddressed.attach(event["id"], label, consumer, rows, conf.max_age_s, [a for a in asker if a])
         return event
 
     def with_context(self, event: dict, consumer: str | None) -> dict:

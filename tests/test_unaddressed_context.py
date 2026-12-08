@@ -293,3 +293,31 @@ async def test_asker_missing_from_the_roster_leaves_the_rows(gateway, fake):
     await chatter(fake, 11001, "owed to the next member")
     assert texts(await ask(gw, fake, 11002, who=LATE)) == []
     assert texts(await ask(gw, fake, 11003)) == ["owed to the next member"]
+
+
+async def test_quiet_group_forgets_on_its_own(gateway, fake):
+    """No message, no ask, no fetch: the member re-read alone prunes text past max_age_s."""
+    closed_group(fake)
+    gw = await gateway(config(fake, context={"max_age_s": 0.5}))
+    await up(gw, fake)
+    await seen(gw)
+    await chatter(fake, 12001, "nobody asks about this")
+    await asyncio.sleep(0.2)
+    assert gw.gw.unaddressed._groups["group1"].rows
+    await asyncio.sleep(1.0)
+    assert gw.gw.unaddressed._groups["group1"].rows == []
+
+
+async def test_asker_who_left_gets_nothing_on_redelivery(gateway, fake):
+    closed_group(fake)
+    gw = await gateway(config(fake))
+    await up(gw, fake)
+    await seen(gw)
+    await chatter(fake, 13001, "said while they were here", who=PERSON)
+    assert texts(await ask(gw, fake, 13002, who=TWO)) == ["said while they were here"]
+    closed_group(fake, members=(PERSON,))                    # TWO leaves; the group stays closed
+    for _ in range(100):
+        if TWO not in gw.gw.unaddressed._groups["group1"].members:
+            break
+        await asyncio.sleep(0.05)
+    assert texts(await fetch(gw, 13002)) == []

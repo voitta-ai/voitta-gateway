@@ -24,6 +24,7 @@ class _Snapshot:
     consumer: str
     max_age_s: float
     rows: list[dict]
+    asker: list[str]
 
 
 @dataclass
@@ -49,7 +50,7 @@ class UnaddressedBuffer:
         return self._groups.setdefault(label, _Group())
 
     # ------------------------------------------------------------ membership
-    def saw_members(self, label: str, members: list[dict]) -> None:
+    def saw_members(self, label: str, members: list[dict], max_messages: int, max_age_s: float) -> None:
         """A fresh read of the group's members. A member missing from the previous read joined
         now, as far as the gateway can know: Signal does not say when someone joined, and a new
         member cannot scroll back to what was said before they came in."""
@@ -64,6 +65,9 @@ class UnaddressedBuffer:
                         g.joined[k] = now
         g.joined = {k: t for k, t in g.joined.items() if k in ids}   # left: a rejoin is a new join
         g.members = ids
+        # Also the clock for a quiet group: without this, nothing would prune it, and its text
+        # would sit in memory past max_age_s until someone spoke or asked
+        self._prune(label, max_messages, max_age_s)
 
     # ------------------------------------------------------------ buffering
     def add(self, label: str, row: dict, max_messages: int, max_age_s: float) -> None:
@@ -150,9 +154,10 @@ class UnaddressedBuffer:
         g.released[consumer] = max(g.released.get(consumer, 0), g.rows[-1]["_seq"])
         return out
 
-    def attach(self, event_id: str, label: str, consumer: str, rows: list[dict], max_age_s: float) -> None:
+    def attach(self, event_id: str, label: str, consumer: str, rows: list[dict], max_age_s: float,
+               asker: list[str]) -> None:
         if rows:
-            self._snapshots[event_id] = _Snapshot(label, consumer, max_age_s, rows)
+            self._snapshots[event_id] = _Snapshot(label, consumer, max_age_s, rows, [a for a in asker if a])
 
     def label_of(self, event_id: str) -> str | None:
         s = self._snapshots.get(event_id)
@@ -165,5 +170,11 @@ class UnaddressedBuffer:
         self._expire()
         s = self._snapshots.get(event_id)
         if s is None or consumer != s.consumer:
+            return None
+        g = self._groups.get(s.label)
+        if g is None or g.members is None or not any(k in g.members for k in s.asker):
+            # The asker has left since (as of the latest member read): the turn they started no
+            # longer carries what was said in a group they are no longer in
+            del self._snapshots[event_id]
             return None
         return [{k: v for k, v in r.items() if not k.startswith("_")} for r in s.rows]
