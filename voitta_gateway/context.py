@@ -65,6 +65,11 @@ class UnaddressedBuffer:
                         g.joined[k] = now
         g.joined = {k: t for k, t in g.joined.items() if k in ids}   # left: a rejoin is a new join
         g.members = ids
+        # An asker seen gone loses the turn's snapshot now: a later rejoin is a new join, and
+        # must not bring back what that turn carried
+        for eid in [e for e, s in self._snapshots.items()
+                    if s.label == label and not any(k in ids for k in s.asker)]:
+            del self._snapshots[eid]
         # Also the clock for a quiet group: without this, nothing would prune it, and its text
         # would sit in memory past max_age_s until someone spoke or asked
         self._prune(label, max_messages, max_age_s)

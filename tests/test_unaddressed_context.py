@@ -321,3 +321,23 @@ async def test_asker_who_left_gets_nothing_on_redelivery(gateway, fake):
             break
         await asyncio.sleep(0.05)
     assert texts(await fetch(gw, 13002)) == []
+
+
+async def test_asker_who_left_and_rejoined_gets_nothing_on_redelivery(gateway, fake):
+    closed_group(fake)
+    gw = await gateway(config(fake))
+    await up(gw, fake)
+    await seen(gw)
+    await chatter(fake, 14001, "said before they left", who=PERSON)
+    assert texts(await ask(gw, fake, 14002, who=TWO)) == ["said before they left"]
+    closed_group(fake, members=(PERSON,))                    # TWO leaves, the event unfetched
+    for _ in range(100):
+        if TWO not in gw.gw.unaddressed._groups["group1"].members:
+            break
+        await asyncio.sleep(0.05)
+    closed_group(fake)                                       # and comes back
+    for _ in range(100):
+        if TWO in gw.gw.unaddressed._groups["group1"].members:
+            break
+        await asyncio.sleep(0.05)
+    assert texts(await fetch(gw, 14002)) == []
