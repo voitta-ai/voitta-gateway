@@ -150,6 +150,12 @@ class Person(BaseModel):
         return [clean_address(a) for a in v]
 
 
+class UnaddressedContext(BaseModel):
+    """Bounds on the unaddressed text a closed group holds in memory for its agents (#29)."""
+    max_messages: int = Field(50, ge=1, le=500)
+    max_age_s: float = Field(7200, gt=0, le=24 * 3600)
+
+
 class Conversation(BaseModel):
     """A group conversation the gateway listens to. Groups (Signal groups, Slack
     channels) are closed unless listed here: an unlisted one produces no event,
@@ -170,12 +176,22 @@ class Conversation(BaseModel):
     # add members) is the maintainer's job, as it is for a private Slack channel.
     # GET /v1/conversations/{label}/members reports how closed it is.
     admit: Literal["allowlist", "members"] = "allowlist"
+    # Opt-in (#29): group messages that addressed no one are held in memory, never on disk,
+    # and the next message addressed to a consumer carries those since that consumer last
+    # posted here (`unaddressed_context` on its event). Only while the group is seen closed;
+    # anyone in a closed group can scroll up and read them anyway. Absent: off. `{}`: on,
+    # with the default bounds.
+    unaddressed_context: UnaddressedContext | None = None
 
     @model_validator(mode="after")
     def _admit_signal_only(self):
         # A Slack channel can be public to the whole workspace, and its openness cannot be read.
         if self.admit == "members" and self.channel != "signal":
             raise ValueError("admit: members is for Signal groups only")
+        # Slack has a history API that already shows a channel's chatter, and a Slack
+        # channel's openness cannot be read.
+        if self.unaddressed_context is not None and self.channel != "signal":
+            raise ValueError("unaddressed_context is for Signal groups only")
         return self
 
     @field_validator("key")

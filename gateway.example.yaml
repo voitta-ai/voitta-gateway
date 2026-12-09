@@ -79,6 +79,10 @@ conversations:
   ops-group:
     channel: signal
     key: "<signal-group-id>"
+    # Opt-in: group messages that addressed no one are held in memory (never on
+    # disk) while the group is seen closed, and the next message addressed to an
+    # agent carries those since it last posted here. Absent: off.
+    # unaddressed_context: {max_messages: 50, max_age_s: 7200}
   ops-channel:
     channel: slack
     key: "<slack-channel-id>"

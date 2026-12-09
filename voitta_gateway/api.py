@@ -232,7 +232,8 @@ def build_api(gw: Gateway) -> FastAPI:
         """A consumer's events: its type patterns, and on a shared account only what is addressed to it
         (#1 item 3). `addressed_to` absent or null means every consumer; admin tokens see everything."""
         wanted = [t.strip() for t in types.split(",")] if types else None
-        return [e for e in events if matches(e["type"], p.events) and (not wanted or matches(e["type"], wanted))
+        return [e for e in events
+                if matches(e["type"], p.events) and (not wanted or matches(e["type"], wanted))
                 and (e["data"].get("addressed_to") in (None, p.name) or "admin" in p.scopes)]
 
     @app.get("/v1/events/poll")
@@ -250,7 +251,9 @@ def build_api(gw: Gateway) -> FastAPI:
             await gw.events.wait(cursor, min(left, 1.0))     # short slices: notice a client that left
         batch = gw.events.after(cursor, min(limit, 1000))
         nxt = batch[-1]["id"] if batch else f"evt_{cursor}"
-        out = {"events": _filter(p, types, batch), "next": nxt}
+        # with_context: the unaddressed text an event released to this consumer (#29), added
+        # at delivery because it is held in memory only and never stored with the event
+        out = {"events": [gw.with_context(e, p.name) for e in _filter(p, types, batch)], "next": nxt}
         if reset:
             out["reset"] = True
         return out
@@ -274,6 +277,9 @@ def build_api(gw: Gateway) -> FastAPI:
             while not await request.is_disconnected():
                 batch = gw.events.after(cursor)
                 for e in _filter(p, types, batch):
+                    # Overlaid per event, as it is sent: a slow client must not get rows that
+                    # were deleted or expired while an earlier event was waiting to go out
+                    e = gw.with_context(e, p.name)
                     yield f"id: {e['id']}\nevent: {e['type']}\ndata: {json.dumps(e)}\n\n"
                 if batch:
                     cursor = event_seq(batch[-1]["id"])
