@@ -67,3 +67,17 @@ async def test_off_by_default(gateway, fake, tmp_path):
     await text(fake, 31_000)
     await fetch(gw, 31_000)
     assert await received(gw, 30_500) == []
+
+
+async def test_follows_a_message_for_every_consumer(gateway, fake, tmp_path):
+    closed_group(fake)
+    cfg = follow_config(fake, tmp_path)
+    del cfg["conversations"]["group1"]["consumers"]          # served by every consumer: addressed_to null
+    gw = await gateway(cfg)
+    await up(gw, fake)
+    await text(fake, 40_000)
+    first = await fetch(gw, 40_000)
+    assert first["data"]["addressed_to"] is None
+    await picture(fake, tmp_path, 41_000)
+    ev = await fetch(gw, 41_000)
+    assert ev["data"]["continues"] == first["data"]["message_id"] and ev["data"]["addressed_to"] is None

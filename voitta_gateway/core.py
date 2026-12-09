@@ -102,9 +102,10 @@ class Gateway:
         self._speech_http: httpx.AsyncClient | None = None
         self.start_tasks: list[asyncio.Task] = []
         self.unaddressed = UnaddressedBuffer()     # memory only (#29): never stored, gone on restart
-        # (conversation_id, sender id) -> (message_id, consumer, sent ms) of the sender's last
-        # addressed group message, for a file-only message right behind it (file_followup_s)
-        self._last_addressed: dict[tuple[str, str], tuple[str, str, int]] = {}
+        # (conversation_id, sender id) -> (message_id, route, sent ms, received at) of the sender's
+        # last addressed group message, for a file-only message right behind it (file_followup_s).
+        # route is a consumer, or None for every consumer. Written only while the window is on.
+        self._last_addressed: dict[tuple[str, str], tuple[str, str | None, int, float]] = {}
 
     def source(self, channel: str) -> str:
         return f"/gateway/{channel}"
@@ -598,18 +599,30 @@ class Gateway:
                                        "addressed_to": data["addressed_to"]},
                                       subject=cid, time=ms_to_iso(m.time_ms))
         await self._transcribe(data["parts"])                     # only for senders we let through
-        if m.kind == "group" and data["addressed_to"] and not data.get("continues"):
-            self._last_addressed[(cid, m.sender["id"])] = (mid, data["addressed_to"], m.time_ms)
+        if m.kind == "group" and data["addressed_to"] != "" and not data.get("continues"):
+            self._remember_addressed(cid, m, mid, data["addressed_to"])
         self._record(data, ms_to_iso(m.time_ms))
         return self._released(self.events.append("message.received", self.source(m.channel), data,
                                                  subject=cid, time=ms_to_iso(m.time_ms)),
                               m.channel, m.conversation_key, m.kind, cid, data["addressed_to"],
                               [m.sender.get("id"), m.sender.get("number")])
 
-    def _follows(self, cid: str, m: Inbound) -> tuple[str, str] | None:
-        """(message_id, consumer) of the addressed message this file-only group message follows:
+    def _file_followup_s(self, channel: str) -> float:
+        return getattr(getattr(self.cfg.adapters, channel, None), "file_followup_s", 0)
+
+    def _remember_addressed(self, cid: str, m: Inbound, mid: str, route: str | None) -> None:
+        window = self._file_followup_s(m.channel)
+        if not window:
+            return
+        now = time.time()
+        for k in [k for k, v in self._last_addressed.items() if v[3] < now - window - 60]:
+            del self._last_addressed[k]                     # past the window, with room for late delivery
+        self._last_addressed[(cid, m.sender["id"])] = (mid, route, m.time_ms, now)
+
+    def _follows(self, cid: str, m: Inbound) -> tuple[str, str | None] | None:
+        """(message_id, route) of the addressed message this file-only group message follows:
         same sender, sent within `file_followup_s` after it by the sender's own clock. Off at 0."""
-        window = getattr(getattr(self.cfg.adapters, m.channel, None), "file_followup_s", 0)
+        window = self._file_followup_s(m.channel)
         if not window or not m.parts or any(p.get("type") != "file" for p in m.parts):
             return None
         last = self._last_addressed.get((cid, m.sender["id"]))
