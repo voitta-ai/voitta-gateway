@@ -1,0 +1,12 @@
+# The two packages that hold Matrix account keys, pinned by hash. Install them first, then the
+# extra (which then finds them satisfied):
+#   pip install --no-deps --require-hashes -r deploy/matrix-requirements.txt
+#   pip install -e ".[matrix]"
+# Wheels: mindroom-nio is pure Python; vodozemac hashes cover CPython 3.12 on macOS (x86_64,
+# arm64) and Linux x86_64. Add a platform's hash from PyPI before installing there.
+mindroom-nio==1.4.8 \
+    --hash=sha256:7e41ebeb46af2cf1f15c941a5e82f57e84785051a125ca589ad024b2ce80084b
+vodozemac==0.10.0 \
+    --hash=sha256:e5618ac756b3d81de303944ebfd91d181c3e571a2230c3aaf667240971ee2f68 \
+    --hash=sha256:e5da69f73d32f366803793de65eedbfdc36b7e6d745dbfdcb486ec9e7302461e \
+    --hash=sha256:937a3b9d8fae1c9c7cc5bcf1f78212a8a0e28362f719790f6b95bc909e84b37c

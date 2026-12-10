@@ -1,6 +1,6 @@
 # voitta-gateway
 
-One API in front of Signal, Slack and the phone network for Voitta agents.
+One API in front of Signal, Slack, Matrix and the phone network for Voitta agents.
 Design, status and POC results: [docs/out/voitta-gateway.docx](docs/out/voitta-gateway.docx).
 Formal API: [spec/](spec/) (OpenAPI 3.1 for the REST APIs, AsyncAPI 3.1 for events and media).
 
@@ -9,15 +9,32 @@ Slack, inbound calls and the phone (Telnyx) path are built and tested against si
 
 ```
 Signal  ─┐                    ┌─ REST commands      (send, react, call, answer, hangup…)
-Slack   ─┼─ voitta-gateway ───┼─ event stream       (SSE / polling, replay by id)
+Slack   ─┤                    │
+Matrix  ─┼─ voitta-gateway ───┼─ event stream       (SSE / polling, replay by id)
 Phone   ─┘   (one process)    └─ media WebSocket    (per call; the gateway connects to the agent)
 ```
 
-| Channel | Messaging | Voice |
-|---|---|---|
-| Signal | signal-cli JSON-RPC daemon | signal-call-tunnel + PulseAudio (experimental, Linux; not in the default image) |
-| Slack | Socket Mode (watchdog, blocks, buttons, history) | voice clips -> transcripts; outbound calls via a browser join page |
-| Phone | — | Telnyx Call Control + media streaming, L16 16 kHz |
+| Channel | Messaging | Voice | Setup |
+|---|---|---|---|
+| Signal | signal-cli JSON-RPC daemon | signal-call-tunnel + PulseAudio (experimental, Linux; not in the default image) | [docs/channels/signal.md](docs/channels/signal.md) |
+| Slack | Socket Mode (watchdog, blocks, buttons, history) | voice clips -> transcripts; outbound calls via a browser join page | [docs/channels/slack.md](docs/channels/slack.md) |
+| Matrix | end-to-end encrypted rooms, one account per agent (threads, edits, reactions, history) | — | [docs/channels/matrix.md](docs/channels/matrix.md) |
+| Phone | — | Telnyx Call Control + media streaming, L16 16 kHz | — |
+
+## Contents
+
+- [If you arrived here cold](#if-you-arrived-here-cold)
+- [Run it](#run-it)
+- [Embed it (library mode)](#embed-it-library-mode)
+- [voitta-ask: call someone, read a text, get the answer as text](#voitta-ask-call-someone-read-a-text-get-the-answer-as-text)
+- [voitta-post: post files to a group, addressed to agents](#voitta-post-post-files-to-a-group-addressed-to-agents)
+- [API (private listener, `Authorization: Bearer <consumer token>`)](#api-private-listener-authorization-bearer-consumer-token)
+- [Several agents on one account](#several-agents-on-one-account)
+- [Consumer contract](#consumer-contract)
+- [Media protocol `voitta-media/1`](#media-protocol-voitta-media1)
+- [Tests](#tests)
+- [v0 limits](#v0-limits)
+- Channels: [Signal](docs/channels/signal.md), [Slack](docs/channels/slack.md), [Matrix](docs/channels/matrix.md)
 
 ## If you arrived here cold
 
@@ -64,10 +81,8 @@ python examples/echo_agent.py                                   # a voice agent 
 ```
 
 Production is one Linux host via [deploy/](deploy/) (Docker Compose: gateway + signal-cli +
-PulseAudio in one container, Caddy for the public ingress). Signal voice calls need
-signal-call-tunnel, which only the `with-signal-calls` build target includes; it is experimental.
-The tunnel is built against RingRTC >= 2.72 with the patches in `deploy/tunnel/` (see the
-Dockerfile header).
+PulseAudio in one container, Caddy for the public ingress). Per channel: [Signal](docs/channels/signal.md),
+[Slack](docs/channels/slack.md), [Matrix](docs/channels/matrix.md).
 First live tests: [docs/SPIKE.md](docs/SPIKE.md).
 
 The service needs the `service` extra (FastAPI, uvicorn): `pip install "voitta-gateway[service]"`.
@@ -209,7 +224,7 @@ adapters:
 - **Where a consumer may act**: sends, reactions, typing and history need a conversation the
   consumer serves; edits and deletes, also that it sent the message. Admin tokens are exempt.
 - **`label`** is prefixed to the consumer's text (`Ada: ...`), so people can tell agents apart.
-- **Groups that admit their members (Signal only).** `admit: members` on a conversation lets
+- **Groups that admit their members (Signal; Matrix: [matrix.md](docs/channels/matrix.md#closed-rooms)).** `admit: members` on a conversation lets
   every member's message through without the inbound allowlist, but only while the group was
   last seen closed (re-read in the background every 30 s, one group at a time, which makes
   signal-cli refresh it from the server; a read older than 90 s counts as unknown). Messages
@@ -222,7 +237,7 @@ adapters:
   needs approval), or members other than admins can add members. A consumer can refuse to serve
   an open group. `persons` entries take `agent: true` for other agents, so a consumer can limit
   how often it answers them.
-- **What was said before the agent was asked (Signal only, opt-in).** A group message that
+- **What was said before the agent was asked (Signal and Matrix, opt-in).** A group message that
   addresses no one reaches no agent, so "@ada see above" finds nothing above. With
   `unaddressed_context: {}` on a conversation (bounds `max_messages`, default 50, and
   `max_age_s`, default 7200), the gateway holds that text in memory while the group is seen
@@ -254,12 +269,12 @@ adapters:
   reach it: names mode cannot tell talking about an agent from talking to it. Other chatter
   still reaches no one, and a group whose entry
   names no `consumers` has no names to match.
-- **A picture right behind the text (Signal, opt-in).** A sender often sends the text, then the
+- **A picture right behind the text (Signal and Matrix, opt-in).** A sender often sends the text, then the
   picture as its own message a moment later, and that message mentions no one. With
   `file_followup_s: 5` under `adapters.signal`, a group message of files only, from the sender of
   an addressed message and sent within 5 s after it (by the sender's own timestamps), goes to the
   same consumer (or consumers) as its own `message.received`, with `continues` naming the
-  addressed message.
+  addressed message. `adapters.matrix.file_followup_s` does the same in Matrix rooms.
   Later files, or files from anyone else, stay unaddressed. Off (0) by default. Consumers that
   do not know `continues` see a file-only addressed message.
 - **DMs** go to the consumer that last sent into that conversation, else `direct_consumer`. Any
@@ -280,7 +295,8 @@ adapters:
   gateway does neither. Signal style ranges go on the text part, `styles: [{start, length, style}]`,
   in UTF-16 code units. A send over `max_text_bytes` (Signal: 2000, in UTF-8 bytes, which is what
   signal-cli measures) is `422 too_long`; past it signal-cli would cut the text and attach the
-  rest. Count neither in characters. A consumer `label` is prefixed before the limit is checked,
+  rest. Count neither in characters. Each channel reports its limit in `GET /v1/channels`
+  (`messaging.max_text_bytes`). A consumer `label` is prefixed before the limit is checked,
   and styles are shifted to match. An edit cannot carry files.
 - **Run-and-exit consumers poll.** `GET /v1/events/poll?after=<next>` with the cursor kept on disk;
   persisting `next` is the ack. Events are at-least-once with stable ids, and sends take an
@@ -288,17 +304,9 @@ adapters:
   that must know a send went out before it exits passes `wait_s` (up to 30): 200 once the
   platform took it, 502 `send_failed` if it was refused for good, 202 if still in flight; retry
   a 202 later with the same key and it waits on the same message.
-- **Signal messages** carry `timestamp` (the sender's sent timestamp, Signal's id for the message) and `mentions: [{id, start, length,
-  self}]` exactly as signal-cli reports them: UTF-16 offsets, one U+FFFC per mention in the text.
-  To mention someone, put one U+FFFC in the text and add `mentions: [{id, start, length: 1}]` to
-  the text part, with the person's `sender.id` and the U+FFFC's UTF-16 offset; anything else is
-  `422 bad_mentions`, because an off-by-one mention tags the wrong person. The label shift applies.
-  React, edit or delete by `message_id`; the gateway keeps the platform ids.
-- **Signal history** is the gateway's own record (Signal has no history API): the messages it
-  delivered as events and the ones it sent, kept current through edits and deletes, from the time
-  it started recording. Group chatter that did not address the agent is not kept (see
-  `unaddressed_context` above for the in-memory exception). Page back with
-  `before=<oldest message_id>`; bound a day with `since=<ISO time>`. Each page is at most 200.
+- **Per channel**: what a message carries and what history means differ by platform:
+  [Signal](docs/channels/signal.md#messages), [Slack](docs/channels/slack.md),
+  [Matrix](docs/channels/matrix.md#messages).
 - **Identity**: trust checks key on `sender.id` (an ACI on Signal). `person_id` comes from the
   operator's `persons:` map in gateway.yaml and is for correlation; it is on every message,
   reaction, edit, delete, held and status event (status: the other side of a direct conversation).
@@ -324,22 +332,6 @@ g->a {"event":"dtmf","digit":"5"} · {"event":"error","code":"buffer_full",…} 
 Audio sent before `start` is dropped. If the agent's socket drops mid-call the gateway
 reconnects for `grace_s`, then falls back (hang up or transfer). Pipecat agents use
 `voitta_gateway.agent.pipecat.VoittaMediaSerializer` ([examples/pipecat_bot.py](examples/pipecat_bot.py)).
-
-## Slack
-
-App: create it from [deploy/slack-app-manifest.yaml](deploy/slack-app-manifest.yaml) (a separate app from
-shmobster), put `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN` in `.env`.
-
-- **Messaging** over Socket Mode, with shmobster's lessons: a watchdog for sessions that reconnect
-  without working, the bot token sent only to `https://*.slack.com`, other bots heard only when they
-  mention us (`sender.kind: bot`), `@here` counts as addressed, Block Kit out (`{"type": "blocks"}`
-  parts), button clicks in (`interaction.received`), thread history on request.
-- **Voice clips** arrive as audio parts with a `transcript`: Slack's own if complete, otherwise from
-  voitta-speech (`speech:` in gateway.yaml points at voitta-ask, which serves `/v1/speech/*`).
-- **Calls** (`adapters.slack.calls`): `POST /v1/calls {"to": "U…", "via": "slack"}` DMs a card with a
-  Join button; the page (served on the ingress) streams the microphone over a WebSocket into the same
-  media protocol, so voitta-ask works unchanged. Slack bots cannot join huddles. Needs a public HTTPS
-  `public_base_url` (browsers allow the microphone only on https or localhost).
 
 ## Tests
 

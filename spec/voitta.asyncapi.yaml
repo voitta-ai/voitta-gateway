@@ -262,20 +262,22 @@ components:
                 person_id: {$ref: "#/components/schemas/PersonId"}
                 parts: {type: array, items: {$ref: "#/components/schemas/Part"}}
                 reply_to: {type: [string, "null"], description: "message_id this one quotes / answers"}
-                thread: {type: [string, "null"], description: "platform thread id (Slack)"}
+                thread: {type: [string, "null"], description: "platform thread id (Slack: the root ts; Matrix: the root event id)"}
                 addressed: {type: boolean, description: "DM, the agent was mentioned, or (groups: names) a serving agent was named"}
                 addressed_by_edit: {const: true, description: "an edit of a group message that addressed no one now addresses this consumer; message_id is the original's"}
                 addressed_to: {$ref: "#/components/schemas/AddressedTo"}
-                continues: {type: string, pattern: "^msg_", description: "Signal groups, opt-in (adapters.signal.file_followup_s): this message is only files, sent by the sender of the addressed message named here within that many seconds after it, and goes to the same consumer. A picture sent as its own message right after the text it belongs to."}
+                continues: {type: string, pattern: "^msg_", description: "Signal groups and Matrix rooms, opt-in (adapters.signal/matrix.file_followup_s): this message is only files, sent by the sender of the addressed message named here within that many seconds after it, and goes to the same consumer. A picture sent as its own message right after the text it belongs to."}
                 conversation: {type: string, description: "label in gateway.yaml conversations (mapped groups only)"}
                 timestamp: {type: integer, description: "Signal: the message's sent timestamp (ms), which Signal uses as its id"}
+                event_id: {type: string, description: "Matrix: the event id"}
+                permalink: {type: string, format: uri, description: "Matrix: https://matrix.to link to the event, openable in any client"}
                 mentions:
                   type: array
-                  description: "Signal: as signal-cli reports them; offsets in UTF-16 code units, each mention one U+FFFC in the text"
+                  description: "Signal: as signal-cli reports them; Matrix: from pills in formatted_body. Offsets in UTF-16 code units, each mention one U+FFFC in the text"
                   items:
                     type: object
                     properties:
-                      id: {type: [string, "null"], description: "ACI, or number"}
+                      id: {type: [string, "null"], description: "ACI, or number (Signal); @user:server (Matrix)"}
                       start: {type: [integer, "null"]}
                       length: {type: [integer, "null"]}
                       self: {type: boolean, description: "this account was mentioned"}
@@ -382,7 +384,7 @@ components:
                   items:
                     type: object
                     properties:
-                      id: {type: [string, "null"], description: "ACI, or number"}
+                      id: {type: [string, "null"], description: "ACI, or number (Signal); @user:server (Matrix)"}
                       start: {type: [integer, "null"]}
                       length: {type: [integer, "null"]}
                       self: {type: boolean, description: "this account was mentioned"}
@@ -655,7 +657,7 @@ components:
         detail: {type: string}
 
     # ------------------------------------------------------------ shared
-    ChannelName: {type: string, enum: [signal, slack, phone]}
+    ChannelName: {type: string, enum: [signal, slack, matrix, phone]}
     PersonId: {type: [string, "null"], description: "configured person, null if unknown"}
     Sender:
       type: object

@@ -1,7 +1,7 @@
 [project]
 name = "voitta-gateway"
 version = "0.5.0"
-description = "Messaging and voice gateway for Voitta agents: Signal, Slack, phone (Telnyx)"
+description = "Messaging and voice gateway for Voitta agents: Signal, Slack, Matrix, phone (Telnyx)"
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27",
@@ -21,6 +21,9 @@ dependencies = [
 service = ["fastapi>=0.115", "uvicorn[standard]>=0.30"]
 dev = ["voitta-gateway[service]", "pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "jsonschema>=4.21", "openapi-spec-validator>=0.7"]
 pipecat = ["pipecat-ai[websocket]>=0.0.90"]
+# Matrix (adapters.matrix). mindroom-nio is a matrix-nio fork: upstream rejects room version 12
+# ids (matrix-nio#546). Pinned exactly: it holds the account's keys. docs/channels/matrix.md.
+matrix = ["mindroom-nio[e2e]==1.4.8", "vodozemac==0.10.0"]
 ask = ["voitta-gateway[service]", "faster-whisper>=1.1", "piper-tts>=1.3"]
 
 [project.scripts]

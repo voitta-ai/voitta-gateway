@@ -33,11 +33,16 @@ class Inbound:
     reply_to_platform: str | None = None
     thread_platform: str | None = None
     addressed: bool = True                 # mentioned / DM; groups may require it
+    addressee: str | None = None           # the consumer the platform says it is for (Matrix: the
+                                           # owner of the account mentioned or messaged directly)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
 class MessagingAdapter:
     name: str = ""
+    # True: send/edit/delete/react/typing/history take `consumer=`, the consumer the operation is
+    # for, because the adapter speaks as a different account per consumer (Matrix: one per agent).
+    per_consumer: bool = False
     account: str = ""
     capabilities: dict = {}
     min_interval_s: float = 0.0            # per conversation, outbound pacing
