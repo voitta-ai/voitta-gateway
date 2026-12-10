@@ -749,6 +749,7 @@ class Gateway:
                            {"conversation_id": cid, "message_id": row["id"] if row else None,
                             "platform_id": target_platform, "person_id": person,
                             "sender": {"id": sender_id}, "parts": parts,
+                            "thread": row["thread_platform_id"] if row else None,
                             **({} if mentions is None else {"mentions": mentions}),
                             **self._about(channel, key, kind, row, text)},
                            subject=cid, time=ms_to_iso(time_ms))
@@ -1040,6 +1041,8 @@ class Gateway:
         for it in items:
             known = self.store.message_by_platform(cid, it["platform_id"])
             it["message_id"] = known["id"] if known else None
+            if it["sender"].get("kind") == "self":                # which consumer sent it, as on Signal
+                it["sender"]["consumer"] = known["consumer"] if known else None
             it["person_id"] = self.identity.lookup(row["channel"], it["sender"].get("id"))
         return items
 

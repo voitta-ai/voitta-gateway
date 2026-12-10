@@ -1085,6 +1085,7 @@ components:
             kind: {type: string, enum: [human, bot, self]}
             name: {type: [string, "null"]}
             team: {type: [string, "null"]}
+            consumer: {type: [string, "null"], description: "kind self only: the consumer that sent it through this gateway; null when the gateway has no record of sending it (posted as the account elsewhere, or a /help answer)"}
         parts: {type: array, items: {$ref: "#/components/schemas/Part"}}
         mentions:
           type: [array, "null"]
