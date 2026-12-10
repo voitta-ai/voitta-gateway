@@ -330,6 +330,10 @@ class Config(BaseModel):
     def model_post_init(self, __context) -> None:
         seen: dict[tuple[str, str], str] = {}
         for label, c in self.conversations.items():
+            # Consumers read "<channel>:id:<x>" as a direct conversation, so such a label would
+            # make a group look direct to them and skip their closed-room check.
+            if label.startswith("id:"):
+                raise ValueError(f"conversation {label}: a label must not start with 'id:'")
             # Routing takes the first label for a key, so a second would be served by no one.
             if (c.channel, c.key) in seen:
                 raise ValueError(f"conversation {label}: same group as {seen[(c.channel, c.key)]}")

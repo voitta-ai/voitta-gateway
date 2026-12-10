@@ -1145,7 +1145,7 @@ components:
       required: [type, attachment_id]
       properties:
         type: {const: file}
-        attachment_id: {type: [string, "null"], description: "null when the platform file could not be fetched (then missing: true)"}
+        attachment_id: {type: [string, "null"], description: "null when the platform file could not be fetched (then missing: true). In platform history (Matrix, Slack), the file the gateway stored when the message was delivered to a consumer; null (missing: true) for a message it never delivered, or one delivered before the gateway kept these ids"}
         content_type: {type: [string, "null"]}
         filename: {type: [string, "null"]}
         size: {type: [integer, "null"]}
