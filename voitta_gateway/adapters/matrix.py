@@ -110,6 +110,7 @@ class MatrixAdapter(MessagingAdapter):
             self.accounts.append(Account(a, secrets(a.password_secret),
                                          secrets(a.recovery_key_secret) if a.recovery_key_secret else None, store))
         self.by_user = {a.user_id: a for a in self.accounts}
+        self._new_rooms: set[str] = set()               # created by us, encryption state not synced yet
         self.by_consumer = {a.cfg.consumer: a for a in self.accounts}
         self.account = ",".join(self.by_user)
         self.gw = None
@@ -202,6 +203,7 @@ class MatrixAdapter(MessagingAdapter):
         token at all (the very first start) the timeline is the room's recent past: not delivered."""
         from nio import SyncResponse
         c = a.client
+        self._load_held(a)
         first, fresh, backoff = True, c.next_batch is None, 2.0
         while True:
             try:
@@ -332,6 +334,7 @@ class MatrixAdapter(MessagingAdapter):
         a.undecrypted[ev.event_id] = (rid, ev, time.time())
         while len(a.undecrypted) > UNDECRYPTED_MAX:
             a.undecrypted.popitem(last=False)
+        self._save_held(a)
         if not getattr(ev, "room_id", None):
             ev.room_id = rid
         try:
@@ -361,13 +364,42 @@ class MatrixAdapter(MessagingAdapter):
             except Exception:                            # noqa: BLE001 -- still no key
                 out = ev
             if not isinstance(out, MegolmEvent):
-                del a.undecrypted[eid]
                 log.info("matrix %s: decrypted %s in %s late (%.0f s)", a.user_id, eid, rid, now - seen)
                 await self._event(a, rid, out)
+                del a.undecrypted[eid]
+                self._save_held(a)
             elif now - seen > UNDECRYPTED_TTL:
                 del a.undecrypted[eid]
+                self._save_held(a)
                 log.warning("matrix %s: gave up on %s in %s: no key in %d h", a.user_id, eid, rid,
                             UNDECRYPTED_TTL // 3600)
+
+    @staticmethod
+    def _save_held(a: Account) -> None:
+        """Held events survive a restart: the sync token already moved past them."""
+        path = a.store / "undecrypted.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps([{"room": rid, "source": ev.source, "seen": seen}
+                                   for rid, ev, seen in a.undecrypted.values()]))
+        tmp.chmod(0o600)
+        tmp.replace(path)
+
+    @staticmethod
+    def _load_held(a: Account) -> None:
+        from nio import MegolmEvent
+        path = a.store / "undecrypted.json"
+        if not path.exists():
+            return
+        try:
+            for row in json.loads(path.read_text()):
+                ev = MegolmEvent.from_dict(row["source"])
+                if isinstance(ev, MegolmEvent):
+                    ev.room_id = row["room"]
+                    a.undecrypted[ev.event_id] = (row["room"], ev, row["seen"])
+        except Exception as e:                           # noqa: BLE001 -- a bad file must not stop login
+            log.warning("matrix %s: could not read held events: %s", a.user_id, type(e).__name__)
+        if a.undecrypted:
+            log.info("matrix %s: %d undecrypted events still held", a.user_id, len(a.undecrypted))
 
     async def _event(self, a: Account, rid: str, ev) -> None:
         from nio import MegolmEvent
@@ -548,7 +580,10 @@ class MatrixAdapter(MessagingAdapter):
             return self.by_user[self.sent[event_id]]
         if consumer in self.by_consumer:
             return self.by_consumer[consumer]
-        for a in self.accounts:
+        c = self.gw.cfg.consumers.get(consumer) if consumer else None
+        if consumer and (c is None or "admin" not in c.scopes):
+            raise PermanentError(f"consumer {consumer} owns no Matrix account")
+        for a in self.accounts:                          # admin operations: any account in the room
             if rid is None or (a.client and (not a.client.rooms or rid in a.client.rooms)):
                 return a
         raise PermanentError("no Matrix account is in that room")
@@ -562,11 +597,15 @@ class MatrixAdapter(MessagingAdapter):
                 raise NotMember(f"{a.user_id} is not in that room")
             return key["room"]
         user = key["user"]
+        def one_to_one(rid: str) -> bool:                # m.direct can outlive a chat that grew
+            room = a.client.rooms.get(rid)
+            return (room is not None and not self.gw.listed(self.name, {"room": rid})
+                    and set(room.users) <= {a.user_id, user} and user in room.users)
         for rid in a.direct.get(user, []):
-            if rid in a.client.rooms:
+            if one_to_one(rid):
                 return rid
-        for rid, room in a.client.rooms.items():
-            if not self.gw.listed(self.name, {"room": rid}) and set(room.users) == {a.user_id, user}:
+        for rid in a.client.rooms:
+            if one_to_one(rid):
                 return rid
         from nio import RoomCreateResponse, RoomPreset
         r = await a.client.room_create(is_direct=True, invite=[user], preset=RoomPreset.trusted_private_chat,
@@ -574,12 +613,27 @@ class MatrixAdapter(MessagingAdapter):
                                                        "content": {"algorithm": "m.megolm.v1.aes-sha2"}}])
         if not isinstance(r, RoomCreateResponse):
             raise ConnectionError(f"matrix: could not open a direct chat: {getattr(r, 'message', r)}")
+        self._new_rooms.add(r.room_id)
         a.direct.setdefault(user, []).append(r.room_id)
         await a.keys.http.put(f"/user/{quote(a.user_id)}/account_data/m.direct", json=a.direct)
         return r.room_id
 
+    async def _encrypted(self, a: Account, rid: str) -> None:
+        """Refuse to send into a room that is not end-to-end encrypted. A room created a moment ago
+        is known, with its encryption state, after the next sync: wait for it briefly."""
+        for _ in range(30):
+            room = a.client.rooms.get(rid)
+            if room is not None and room.encrypted:
+                self._new_rooms.discard(rid)
+                return
+            if room is not None and rid not in self._new_rooms:
+                break                                    # a known room, its state synced: not encrypted
+            await asyncio.sleep(0.5)
+        raise PermanentError("matrix: the room is not end-to-end encrypted; the gateway sends only into encrypted rooms")
+
     async def _send(self, a: Account, rid: str, etype: str, content: dict) -> str:
         from nio import RoomSendResponse
+        await self._encrypted(a, rid)
         r = await a.client.room_send(rid, etype, content, ignore_unverified_devices=True)
         if not isinstance(r, RoomSendResponse):
             status = getattr(r, "status_code", None) or ""
@@ -634,7 +688,8 @@ class MatrixAdapter(MessagingAdapter):
         if content:
             thread = self._relate(content, reply_to)
             eid = await self._send(a, rid, "m.room.message", content)
-        encrypted = bool(a.client.rooms.get(rid) and a.client.rooms[rid].encrypted)
+        await self._encrypted(a, rid)                    # never upload a file in the clear
+        encrypted = True
         for p in parts:
             if p.get("type") != "file":
                 continue

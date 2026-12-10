@@ -152,8 +152,13 @@ class Gateway:
     def shared(self) -> bool:
         """A conversations map or a direct_consumer is configured: consumers share the account."""
         a = self.cfg.adapters
-        return (bool(self.cfg.conversations) or a.matrix is not None       # Matrix accounts each have an owner
+        return (bool(self.cfg.conversations)
                 or any(getattr(getattr(a, ch), "direct_consumer", None) for ch in MESSAGING))
+
+    def shared_on(self, channel: str) -> bool:
+        """`shared`, for one channel: Matrix accounts each have an owner, so consumers share the
+        Matrix channel whatever else is configured, and only that channel."""
+        return self.shared or channel == "matrix"
 
     def _agent(self, name: str | None) -> bool:
         """A configured consumer without the admin scope: one that a conversation can be routed to.
@@ -272,7 +277,7 @@ class Gateway:
         that does not read messages. (None, consumer): that agent answers. (None, None): not a help
         command, or nothing is shared."""
         m = self._HELP.fullmatch(text or "")
-        if not m or not self.shared:
+        if not m or not self.shared_on(channel):
             return None, None
         serving = self.serving(channel, key, kind)
         agents = [n for n in (serving if serving is not None else self.cfg.consumers) if self._agent(n)]
@@ -1271,7 +1276,7 @@ class Gateway:
         conv = self.store.conversation_row(row["conversation_id"])
         self.check_scope(consumer, conv["channel"], json.loads(conv["platform_key"]), conv["kind"])
         c = self.cfg.consumers.get(consumer or "")
-        if (op in ("edit", "delete") and self.shared and c is not None and "admin" not in c.scopes
+        if (op in ("edit", "delete") and self.shared_on(conv["channel"]) and c is not None and "admin" not in c.scopes
                 and row["consumer"] != consumer):
             raise ApiError(403, "not_yours", "only the consumer that sent a message can edit or delete it")
         adapter = self.adapter(conv["channel"])

@@ -212,8 +212,11 @@ class AccountKeys:
                 except Exception as e:                   # noqa: BLE001 -- one bad row must not stop the rest
                     log.warning("matrix backup: session %s did not decrypt (%s)", sid[:8], type(e).__name__)
                     continue
-                if s.get("algorithm") != MEGOLM or olm.inbound_group_store.get(rid, s["sender_key"], sid):
+                if s.get("algorithm") != MEGOLM:
                     continue
+                held = olm.inbound_group_store.get(rid, s["sender_key"], sid)
+                if held and held.first_known_index <= int(row.get("first_message_index") or 0):
+                    continue                             # ours already reads at least as far back
                 session = Olm._import_group_session(s["session_key"], (s.get("sender_claimed_keys") or {}).get("ed25519", ""),
                                                     s["sender_key"], rid, s.get("forwarding_curve25519_key_chain") or [])
                 if session and olm.inbound_group_store.add(session):

@@ -117,6 +117,9 @@ room version 12 on, have no `:server` part: never split one on `:`.
   for bots do exactly that.
 - **Without a recovery key** the device works but is unverified: Element warns about it, clients
   may withhold room keys from it, and it reads only what arrives after it was made.
+- **Encrypted rooms only.** The gateway sends nothing, files included, into a room that is not
+  end-to-end encrypted: the send fails for good ("the room is not end-to-end encrypted"). Direct
+  chats it opens itself are created encrypted.
 - **Trust of others' devices.** The gateway encrypts to every device in a room, verified or not
   (trust on first use), as Signal does.
 
@@ -222,14 +225,15 @@ channel's openness cannot be read.
 - **"could not decrypt"** in the log (a WARNING with the event id, room, sender, sender's device
   and megolm session): the device lacks that room key. The gateway then:
   1. asks for the key (`m.room_key_request` to the sender's devices and the account's own);
-  2. holds the event in memory, up to 500 per account for 24 hours;
+  2. holds the event, up to 500 per account for 24 hours, in `undecrypted.json` beside the
+     crypto store, so a restart keeps it (the sync token has already moved past it);
   3. after every sync, tries the held events again (a forwarded key arrives as a to-device
      message), and every 10 minutes looks in the key backup for their rooms again;
   4. delivers an event the moment it decrypts, as an ordinary `message.received` (or edit,
      reaction, ...) with its original time, and logs "decrypted ... late". No other event type
      exists for it: a consumer sees nothing until then.
 
-  After 24 hours it logs "gave up on ..." and drops the event; a restart drops what is held. If
+  After 24 hours it logs "gave up on ..." and drops the event. If
   it keeps happening: check the device is verified (Element: the account's sessions), and that
   the sender's client backs up keys and shares them with verified devices.
 - **"recovery key not usable"**: wrong key, or recovery was reset in Element (a new key). Replace
@@ -270,6 +274,8 @@ APIs both share.
 ## Limits
 
 - No calls.
+- A send with text and files goes out as one Matrix event per part. If a later part fails, the
+  outbox retries the whole send, and the parts that already went out appear twice.
 - Removing a reaction works for reactions the gateway made since it started.
 - No read receipts or presence.
 - Room upgrades (tombstones) are not followed: list the new room id.
