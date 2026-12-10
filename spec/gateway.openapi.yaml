@@ -86,7 +86,7 @@ paths:
         For a consumer that serves the conversation (Signal, Matrix). Members carry the account id (Signal: the ACI, or the number when signal-cli has no ACI; Matrix: the user id), the
         admin flag, and `person_id`/`agent` from `persons` (never a profile name). `open` is true
         when a group link is on or members other than admins can add members (Signal), or when the room's join rule is not invite, members other than admins can invite,
-        history is world-readable, or a joinable room admits guests (Matrix); `reasons` says which.
+        history is world-readable, a joinable room admits guests, or the room is not end-to-end encrypted (Matrix); `reasons` says which.
       x-scope: events:read
       parameters: [{name: label, in: path, required: true, schema: {type: string}}]
       responses:

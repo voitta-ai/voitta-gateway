@@ -804,8 +804,8 @@ class MatrixAdapter(MessagingAdapter):
     async def group_info(self, key: dict) -> dict:
         """Members and openness from the room's state. Open when anyone but an invited person can
         get in or read it, or when members other than admins can invite: join rule other than
-        invite, invite level below the admin level, world-readable history, or guest access on a
-        room that is joinable anyway.
+        invite, invite level below the admin level, world-readable history, guest access on a
+        room that is joinable anyway, or no end-to-end encryption (the gateway would not send there).
         Admin: power level at or above what it takes to change the join rules or the power levels.
         Room version 12 creators (m.room.create sender and additional_creators) outrank everyone."""
         from nio import RoomGetStateResponse
@@ -854,4 +854,7 @@ class MatrixAdapter(MessagingAdapter):
         # on private rooms by default: guest access only widens a room that is already joinable.
         if rule != "invite" and content("m.room.guest_access").get("guest_access") == "can_join":
             reasons.append("guests can join")
+        # The gateway sends only into encrypted rooms: an agent's reply here would be refused.
+        if content("m.room.encryption").get("algorithm") is None:
+            reasons.append("the room is not end-to-end encrypted")
         return {"members": members, "open": reasons}

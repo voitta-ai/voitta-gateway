@@ -119,7 +119,9 @@ room version 12 on, have no `:server` part: never split one on `:`.
   may withhold room keys from it, and it reads only what arrives after it was made.
 - **Encrypted rooms only.** The gateway sends nothing, files included, into a room that is not
   end-to-end encrypted: the send fails for good ("the room is not end-to-end encrypted"). Direct
-  chats it opens itself are created encrypted.
+  chats it opens itself are created encrypted. A listed room without encryption reports open
+  with the reason "the room is not end-to-end encrypted" ([Closed rooms](#closed-rooms)); turn
+  encryption on in Element (Security & Privacy > Encrypted), which cannot be undone.
 - **Trust of others' devices.** The gateway encrypts to every device in a room, verified or not
   (trust on first use), as Signal does.
 
@@ -160,7 +162,10 @@ The room is **open** when any of these holds; each reason is reported in words:
 - history is `world_readable`;
 - guests can join (`guest_access: can_join`) and the join rule is not `invite`. Under `invite` a
   guest needs an invite like anyone else, and Element sets `can_join` on private rooms by
-  default, so it adds nothing there.
+  default, so it adds nothing there;
+- the room is not end-to-end encrypted. The gateway sends only into encrypted rooms (see
+  [Encrypted rooms only](#device-verification-and-key-backup)), so an agent's reply would be
+  refused; reporting the room open lets `admit: members` refuse it before a turn runs.
 
 To close a room in Element, open its settings: click the room name in the room header and
 choose **Settings** (or right-click the room in the room list > Settings). Then:
