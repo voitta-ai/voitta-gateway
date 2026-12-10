@@ -55,7 +55,8 @@ from .matrix_text import permalink, read, render
 
 log = logging.getLogger(__name__)
 
-MAX_DOWNLOAD = 100 * 1024 * 1024
+MAX_DOWNLOAD = 100 * 1024 * 1024                        # inbound file cap, bytes
+DEFAULT_UPLOAD_MB = 100                                 # reported when the server states no limit
 TEXT_TYPES = {"m.text", "m.notice", "m.emote"}
 FILE_TYPES = {"m.image", "m.file", "m.audio", "m.video"}
 UNDECRYPTED_MAX = 500                                   # events held per account for a late key
@@ -85,6 +86,7 @@ class Account:
     direct: dict = field(default_factory=dict)      # m.direct: user id -> [room ids]
     task: asyncio.Task | None = None
     ready: asyncio.Event = field(default_factory=asyncio.Event)
+    upload_mb: float | None = None                  # the homeserver's m.upload.size, in MB
     undecrypted: OrderedDict = field(default_factory=OrderedDict)   # event id -> (room id, MegolmEvent, first seen)
     backup_tried: float = 0.0
 
@@ -103,7 +105,7 @@ class MatrixAdapter(MessagingAdapter):
         self.capabilities = {"text": True, "attachments": True, "reactions": True, "edit": True,
                              "delete": True, "typing": True, "threads": True, "receipts": [],
                              "markdown": False, "styles": True, "mentions": True, "history": True,
-                             "max_text_bytes": cfg.max_text_bytes, "max_attachment_mb": 100}
+                             "max_text_bytes": cfg.max_text_bytes, "max_attachment_mb": DEFAULT_UPLOAD_MB}
         self.accounts: list[Account] = []
         for a in cfg.accounts:
             store = data_dir / "matrix" / a.user_id.lstrip("@").replace(":", "_")
@@ -205,6 +207,7 @@ class MatrixAdapter(MessagingAdapter):
         c = a.client
         self._load_held(a)
         first, fresh, backoff = True, c.next_batch is None, 2.0
+        media_checked = False
         while True:
             try:
                 r = await c.sync(timeout=0 if first else 30000, full_state=first)
@@ -215,6 +218,9 @@ class MatrixAdapter(MessagingAdapter):
                 if c.should_query_keys:
                     await c.keys_query()
                 await c.send_to_device_messages()
+                if not media_checked:                   # at start and after each reconnect
+                    media_checked = True
+                    await self._media_config(a)
                 if first:
                     first = False
                     await self._join_listed(a)
@@ -230,8 +236,42 @@ class MatrixAdapter(MessagingAdapter):
             except Exception as e:                       # noqa: BLE001 -- keep syncing
                 log.warning("matrix %s: sync failed (%s); retrying in %.0f s", a.user_id, type(e).__name__, backoff)
                 self.gw.channel_state(self.name, False, f"{a.user_id}: {type(e).__name__}")
+                media_checked = False
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 300)
+
+    async def _media_config(self, a: Account) -> None:
+        """The homeserver's upload limit (m.upload.size, from /media/config), reported as
+        max_attachment_mb: the smallest across accounts, DEFAULT_UPLOAD_MB when none states one."""
+        try:
+            r = await a.keys.http.get(a.cfg.homeserver.rstrip("/") + "/_matrix/client/v1/media/config")
+            size = r.json().get("m.upload.size") if r.status_code == 200 else None
+            a.upload_mb = round(size / (1024 * 1024), 1) if isinstance(size, int) and size > 0 else None
+        except Exception as e:                           # noqa: BLE001 -- keep the last known value
+            log.warning("matrix %s: media config unreadable (%s)", a.user_id, type(e).__name__)
+            return
+        known = [x.upload_mb for x in self.accounts if x.upload_mb]
+        self.capabilities["max_attachment_mb"] = min(known) if known else DEFAULT_UPLOAD_MB
+        log.info("matrix %s: upload limit %s MB", a.user_id, a.upload_mb or f"not stated ({DEFAULT_UPLOAD_MB} assumed)")
+
+    async def _download(self, a: Account, url: str, declared: int) -> bytes:
+        """Stream an mxc:// download, stopping past the declared size or MAX_DOWNLOAD."""
+        server, _, media = url.removeprefix("mxc://").partition("/")
+        if not server or not media:
+            raise ValueError("not an mxc url")
+        limit = min(declared, MAX_DOWNLOAD)
+        src = (a.cfg.homeserver.rstrip("/") + "/_matrix/client/v1/media/download/"
+               + quote(server, safe="") + "/" + quote(media, safe=""))
+        buf = bytearray()
+        async with a.keys.http.stream("GET", src, params={"allow_redirect": "true"},
+                                      follow_redirects=True) as r:
+            r.raise_for_status()
+            async for chunk in r.aiter_bytes(64 * 1024):
+                buf.extend(chunk)
+                if len(buf) > limit:
+                    raise OverflowError(f"past {'its declared size' if limit == declared else 'the cap'} "
+                                        f"({limit} bytes)")
+        return bytes(buf)
 
     async def _feed_backup(self, a: Account) -> None:
         """Back up the room keys of this device's own outbound sessions, so a reinstall reads them."""
@@ -300,14 +340,17 @@ class MatrixAdapter(MessagingAdapter):
             log.info("matrix %s: joined direct chat from %s", a.user_id, inviter)
 
     def _conv(self, a: Account, rid: str, sender: str) -> tuple[dict, str, str | None]:
-        """(key, kind, peer) for a room as seen by account `a`."""
+        """(key, kind, peer) for a room as seen by account `a`. Direct only while the room holds
+        the account and one other person (joined or invited): m.direct can outlive a chat that
+        grew, and a grown chat is an unlisted group, which is not delivered."""
         if self.gw.listed(self.name, {"room": rid}):
             return {"room": rid}, "group", None
         room = a.client.rooms.get(rid)
-        others = [u for u in (room.users if room else {}) if u != a.user_id]
+        others = {u for u in (room.users if room else {}) if u != a.user_id}
         dm_peer = next((u for u, rooms in a.direct.items() if rid in rooms), None)
-        if dm_peer or (room and room.member_count <= 2 and len(others) == 1):
-            return {"user": dm_peer or others[0]}, "direct", dm_peer or others[0]
+        peer = dm_peer or (next(iter(others)) if len(others) == 1 else None)
+        if room and peer and others == {peer}:
+            return {"user": peer}, "direct", peer
         return {"room": rid}, "group", None
 
     async def _decrypt(self, a: Account, rid: str, ev):
@@ -550,12 +593,13 @@ class MatrixAdapter(MessagingAdapter):
                 "size": info.get("size"), "missing": True}
         enc = content.get("file")
         url = (enc or {}).get("url") or content.get("url")
-        if url and (info.get("size") or 0) <= MAX_DOWNLOAD:
+        declared = info.get("size")
+        if url and not (isinstance(declared, int) and 0 <= declared <= MAX_DOWNLOAD):
+            log.warning("matrix %s: file %s not downloaded: %s", a.user_id, url,
+                        "no declared size" if not isinstance(declared, int) else f"{declared} bytes is over the cap")
+        elif url:
             try:
-                r = await a.client.download(mxc=url)
-                data = getattr(r, "body", None)
-                if data is None:
-                    raise ConnectionError(getattr(r, "message", "download failed"))
+                data = await self._download(a, url, declared)
                 if enc:
                     data = decrypt_attachment(data, enc["key"]["k"], enc["hashes"]["sha256"], enc["iv"])
                 part = self.gw.store.put_file(data, ctype, name)
