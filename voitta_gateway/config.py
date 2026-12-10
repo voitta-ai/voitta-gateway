@@ -31,6 +31,21 @@ def clean_address(value: str) -> str:
 _ACCOUNT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
+# Messaging channels and where a group conversation's id sits in each one's platform key.
+# The one list of messaging channels: Person fields, Identity, Conversation.channel and target
+# resolution all read it. phone is a voice channel with person addresses but no groups.
+GROUP_KEY = {"signal": "group", "slack": "channel", "matrix": "room"}
+MESSAGING = tuple(GROUP_KEY)
+ADDRESSED = (*MESSAGING, "phone")               # channels a person has addresses on
+
+_MXID = re.compile(r"@[^\s:]+:\S+")
+
+
+def is_mxid(address: str) -> bool:
+    """A Matrix user id, @localpart:server."""
+    return bool(_MXID.fullmatch(address.strip()))
+
+
 def is_account(address: str) -> bool:
     """A Signal account id (ACI, a UUID), as opposed to a phone number -- even one made of digits."""
     return bool(_ACCOUNT.fullmatch(address.strip()))
@@ -83,6 +98,56 @@ class SignalConfig(BaseModel):
         return clean_address(v) if v else v
 
 
+class MatrixAccount(BaseModel):
+    """One Matrix account, owned by one consumer: its sends go out as this account, and a message
+    that mentions it, or a direct message to it, goes to that consumer. Accounts are made by a
+    person in a browser (matrix.org has API registration off) and log in by password once; the
+    device is kept across restarts in data_dir/matrix/."""
+    user_id: str                                    # @agent:matrix.org; log in by MXID, never email
+    consumer: str                                   # the consumer that owns (speaks as) this account
+    homeserver: str = "https://matrix-client.matrix.org"
+    password_secret: str
+    # The account's recovery key (Element: Settings > Encryption). With it the gateway's device
+    # signs itself with the account's self-signing key (verified, so clients share room keys with
+    # it), restores the server-side key backup (history from before the device existed) and backs
+    # its own room keys up. Without it the device is unverified and reads only what arrives after.
+    recovery_key_secret: str | None = None
+    device_name: str = "voitta-gateway"
+
+    @field_validator("user_id")
+    @classmethod
+    def _mxid(cls, v):
+        v = clean_address(v)
+        if not is_mxid(v):
+            raise ValueError(f"user_id {v!r} is not a Matrix user id (@name:server)")
+        return v
+
+
+class MatrixConfig(BaseModel):
+    accounts: list[MatrixAccount]
+    groups: Literal["mention", "names", "all"] = "mention"   # names: a serving agent's name also counts
+    # A room message of files only, from the sender of an addressed message and sent within
+    # this many seconds after it, goes to the same consumer with `continues`. 0 = off.
+    file_followup_s: float = 0
+    # Off: invites are ignored unless the room is listed under `conversations`. On: a direct-chat
+    # invite (is_direct) from a sender the policy lets through is accepted too.
+    accept_direct_invites: bool = False
+    max_text_bytes: int = 24000                     # body + formatted_body share a 64 KiB event
+    send_read_receipts: bool = False
+
+    @model_validator(mode="after")
+    def _one_owner(self):
+        if not self.accounts:
+            raise ValueError("adapters.matrix needs at least one account")
+        users = [a.user_id for a in self.accounts]
+        consumers = [a.consumer for a in self.accounts]
+        if len(set(users)) != len(users):
+            raise ValueError("adapters.matrix: an account is listed twice")
+        if len(set(consumers)) != len(consumers):
+            raise ValueError("adapters.matrix: one consumer owns two accounts")
+        return self
+
+
 class SlackCalls(BaseModel):
     """Outbound voice calls on Slack: a DM with a Join link that opens our browser page.
 
@@ -129,6 +194,7 @@ class Adapters(BaseModel):
     signal: SignalConfig | None = None
     slack: SlackConfig | None = None
     phone: PhoneConfig | None = None
+    matrix: MatrixConfig | None = None
 
 
 class Consumer(BaseModel):
@@ -144,10 +210,11 @@ class Person(BaseModel):
     signal: list[str] = []                          # ACI (UUID) and/or E.164
     slack: list[str] = []                           # U123 or T123/U123
     phone: list[str] = []                           # E.164
+    matrix: list[str] = []                          # @name:server
     agent: bool = False                             # an agent, not a person: consumers may limit
                                                     # how often they answer it (loop guards)
 
-    @field_validator("signal", "slack", "phone")
+    @field_validator(*ADDRESSED)
     @classmethod
     def _clean(cls, v):
         return [clean_address(a) for a in v]
@@ -167,8 +234,8 @@ class Conversation(BaseModel):
     Gating happens here, at read time, because the platforms offer no gate
     earlier: on Signal anyone holding our profile key can add the account to a
     group and it is a full member at once, with no pending invite to decline."""
-    channel: Literal["signal", "slack"]
-    key: str                                        # signal: group id; slack: channel id
+    channel: str                                    # signal, slack or matrix (MESSAGING)
+    key: str                                        # signal: group id; slack: channel id; matrix: room id
     consumers: list[str] = []                       # who serves it: gets its events, may act there;
                                                     # the first that reads messages is the default addressee (#1 item 3).
                                                     # The label is also the send alias
@@ -187,14 +254,15 @@ class Conversation(BaseModel):
     unaddressed_context: UnaddressedContext | None = None
 
     @model_validator(mode="after")
-    def _admit_signal_only(self):
-        # A Slack channel can be public to the whole workspace, and its openness cannot be read.
-        if self.admit == "members" and self.channel != "signal":
-            raise ValueError("admit: members is for Signal groups only")
-        # Slack has a history API that already shows a channel's chatter, and a Slack
-        # channel's openness cannot be read.
-        if self.unaddressed_context is not None and self.channel != "signal":
-            raise ValueError("unaddressed_context is for Signal groups only")
+    def _openness_readable(self):
+        if self.channel not in MESSAGING:
+            raise ValueError(f"channel must be one of {', '.join(MESSAGING)}")
+        # Both rest on reading how closed the group is. A Slack channel can be public to the whole
+        # workspace and its openness cannot be read; Signal groups and Matrix rooms say it.
+        if self.admit == "members" and self.channel == "slack":
+            raise ValueError("admit: members is for Signal groups and Matrix rooms only")
+        if self.unaddressed_context is not None and self.channel == "slack":
+            raise ValueError("unaddressed_context is for Signal groups and Matrix rooms only")
         return self
 
     @field_validator("key")
@@ -276,9 +344,14 @@ class Config(BaseModel):
         for name in self.post.consumers:
             if name not in self.consumers:
                 raise ValueError(f"post.consumers: {name!r} is not defined under consumers")
-        for name, a in (("signal", self.adapters.signal), ("slack", self.adapters.slack)):
-            if a and a.direct_consumer and a.direct_consumer not in self.consumers:
+        for name in MESSAGING:
+            a = getattr(self.adapters, name)
+            if a and getattr(a, "direct_consumer", None) and a.direct_consumer not in self.consumers:
                 raise ValueError(f"adapters.{name}.direct_consumer {a.direct_consumer!r} is not defined under consumers")
+        for acct in (self.adapters.matrix.accounts if self.adapters.matrix else []):
+            if acct.consumer not in self.consumers:
+                raise ValueError(f"adapters.matrix: account {acct.user_id} names consumer {acct.consumer!r},"
+                                 " which is not defined under consumers")
         slack_calls = self.adapters.slack.calls if self.adapters.slack else None
         for a in (self.adapters.signal, self.adapters.phone, slack_calls):
             if a and a.route and a.route not in self.routes:

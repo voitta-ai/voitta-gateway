@@ -44,6 +44,15 @@ def build_gateway(cfg: Config, *, ingress: Callable[[], object] | None = None,
         if a.slack.calls:
             gw.voice["slack"] = sl
             sl.mount(ingress())
+    if a.matrix:
+        try:
+            from .adapters.matrix import MatrixAdapter
+            import nio  # noqa: F401
+            import vodozemac  # noqa: F401
+        except ImportError as e:
+            raise ValueError("adapters.matrix needs the matrix extra: pip install 'voitta-gateway[matrix]'"
+                             f" ({e.name} is missing)") from e
+        gw.messaging["matrix"] = MatrixAdapter(a.matrix, cfg.secret, cfg.data_path)
     if a.phone:
         if ingress is None:
             raise ValueError("adapters.phone needs the service: the provider reaches it by webhook")

@@ -30,6 +30,18 @@ adapters:
       ring_timeout_s: 60
       card: button                      # or calls_api (Slack's native call card, with fallback)
 
+  # Matrix (pip install ".[matrix]"; docs/channels/matrix.md). One account per agent, made
+  # by a person in Element; each owned by one consumer.
+  # matrix:
+  #   accounts:
+  #     - user_id: "@agent:matrix.org"           # log in by MXID, never email
+  #       consumer: agent-core                   # its sends go out as this account
+  #       password_secret: MATRIX_AGENT_PASSWORD
+  #       recovery_key_secret: MATRIX_AGENT_RECOVERY_KEY   # verify the device, read history
+  #   groups: mention                            # mention | names | all
+  #   file_followup_s: 0
+  #   accept_direct_invites: false
+
   # phone:
   #   provider: telnyx
   #   api_key_secret: TELNYX_API_KEY
@@ -71,6 +83,7 @@ persons:
     signal: ["+15551112222"]                 # ACI (UUID) and/or number
     slack: ["T0123/U0456"]
     phone: ["+15551112222"]
+    matrix: ["@owner:matrix.org"]
 
 # Groups (Signal groups, Slack channels) are closed unless listed: an unlisted
 # one produces no events and nothing is stored, except one admin-only
@@ -88,6 +101,11 @@ conversations:
   ops-channel:
     channel: slack
     key: "<slack-channel-id>"
+  # ops-room:
+  #   channel: matrix
+  #   key: "<!room-id>"                        # room version 12 ids have no :server part
+  #   admit: members                           # Matrix rooms report openness like Signal groups
+  #   unaddressed_context: {}
 
 # POST /v1/posts (voitta-post): files posted from the gateway account into these
 # Signal groups (by label above), addressed to agents, by these consumers only.

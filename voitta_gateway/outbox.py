@@ -70,24 +70,25 @@ class Outbox:
         who = {"addressed_to": (sent["consumer"] if sent else payload.get("consumer")) or ""}   # the sender only
         if sent:
             who["person_id"] = self.gw.peer_person(cid)
+        kw = {"consumer": who["addressed_to"] or None} if adapter.per_consumer else {}
         try:
             if op == "send":
-                pid, thread = await adapter.send(payload["key"], payload["parts"], payload.get("reply_to"))
+                pid, thread = await adapter.send(payload["key"], payload["parts"], payload.get("reply_to"), **kw)
                 store.set_message(oid, platform_id=pid, thread_platform_id=thread, status="sent")
                 events.append("message.status", src, {"conversation_id": cid, "message_id": oid,
                                                       "status": "sent", **who}, subject=cid)
             elif op == "edit":
-                await adapter.edit(payload["key"], payload["target"]["platform_id"], payload["parts"])
+                await adapter.edit(payload["key"], payload["target"]["platform_id"], payload["parts"], **kw)
                 kept = store.message(payload["message_id"]) if payload.get("message_id") else None
                 if kept and kept["parts"] is not None and kept["status"] != "deleted":   # recorded history
                     store.set_message(kept["id"], parts=json.dumps(payload["parts"]))
             elif op == "delete":
-                await adapter.delete(payload["key"], payload["target"]["platform_id"])
+                await adapter.delete(payload["key"], payload["target"]["platform_id"], **kw)
                 if payload.get("message_id"):
                     store.set_message(payload["message_id"], parts=None, status="deleted")
             elif op == "react":
                 await adapter.react(payload["key"], payload["target"], payload["emoji"],
-                                    payload.get("remove", False))
+                                    payload.get("remove", False), **kw)
             elif op == "act":                                     # poll votes and ends, pins, the timer
                 await adapter.act(payload["key"], payload["act"], payload)
             store.x("UPDATE outbox SET done=1 WHERE message_id=?", oid)

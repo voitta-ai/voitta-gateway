@@ -83,9 +83,10 @@ paths:
       operationId: listMembers
       summary: A listed group's members and whether it is open
       description: >-
-        For a consumer that serves the conversation (Signal). Members carry the account id (the ACI, or the number when signal-cli has no ACI), the
+        For a consumer that serves the conversation (Signal, Matrix). Members carry the account id (Signal: the ACI, or the number when signal-cli has no ACI; Matrix: the user id), the
         admin flag, and `person_id`/`agent` from `persons` (never a profile name). `open` is true
-        when a group link is on or members other than admins can add members; `reasons` says which.
+        when a group link is on or members other than admins can add members (Signal), or when the room's join rule is not invite, members other than admins can invite,
+        history is world-readable, or a joinable room admits guests (Matrix); `reasons` says which.
       x-scope: events:read
       parameters: [{name: label, in: path, required: true, schema: {type: string}}]
       responses:
@@ -962,7 +963,7 @@ components:
                 not_member (409: the account is not in that group), unavailable (503: group state could not be read; retry)
             message: {type: string}
 
-    ChannelName: {type: string, enum: [signal, slack, phone]}
+    ChannelName: {type: string, enum: [signal, slack, matrix, phone]}
 
     Health:
       type: object
@@ -1033,10 +1034,11 @@ components:
         person_id: {type: string}
         addresses:
           type: object
-          required: [signal, slack, phone]
+          required: [signal, slack, matrix, phone]
           properties:
             signal: {type: array, items: {type: string}}
             slack: {type: array, items: {type: string}}
+            matrix: {type: array, items: {type: string}}
             phone: {type: array, items: {type: string}}
 
     Part:
@@ -1134,7 +1136,7 @@ components:
             type: object
             required: [id, start, length]
             properties:
-              id: {type: string, pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\+[0-9]{6,15})$", description: "the person's sender.id as events report it: an ACI, or a +number"}
+              id: {type: string, pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\+[0-9]{6,15}|@[^\\s:]+:\\S+)$", description: "the person's sender.id as events report it: an ACI or a +number (Signal), @user:server (Matrix)"}
               start: {type: integer, minimum: 0}
               length: {const: 1}
     FilePart:
@@ -1306,7 +1308,7 @@ components:
       properties:
         to:
           oneOf:
-            - {type: string, description: "E.164 for phone; Signal ACI or E.164 for signal; Slack user id (U...) for slack"}
+            - {type: string, description: "E.164 for phone; Signal ACI or E.164 for signal; Slack user id (U...) for slack; @user:server for matrix"}
             - type: object
               required: [person_id]
               properties:

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from .adapters.base import CallAdapter, Inbound, MessagingAdapter, NotMember, Unsupported
-from .config import Config, is_account
+from .config import ADDRESSED, GROUP_KEY, MESSAGING, Config, is_account
 from .context import UnaddressedBuffer
 from .events import EventLog, matches, ms_to_iso
 from .store import Store, new_id
@@ -36,12 +36,12 @@ def digits(s: str) -> str:
     return re.sub(r"\D", "", s or "")
 
 
-GROUP_KEY = {"signal": "group", "slack": "channel"}       # where a group's id sits in its platform key
 STYLES = {"BOLD", "ITALIC", "SPOILER", "STRIKETHROUGH", "MONOSPACE"}
 
 
 MENTION_MARK = "\ufffc".encode("utf-16-le")                  # Signal puts each mention on one U+FFFC
-MENTION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\+[0-9]{6,15}")
+MENTION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\+[0-9]{6,15}"
+                        r"|@[^\s:]+:\S+")                    # Signal ACI or number; Matrix user id
 
 
 def units(text: str) -> int:
@@ -56,7 +56,7 @@ class Identity:
         self.by_addr: dict[tuple[str, str], str] = {}
         self.persons = cfg.persons
         for pid, p in cfg.persons.items():
-            for ch in ("signal", "slack", "phone"):
+            for ch in ADDRESSED:
                 for addr in getattr(p, ch):
                     self.by_addr[(ch, self._norm(ch, addr))] = pid
                     if ch == "slack" and "/" in addr:          # events carry the bare user id
@@ -85,7 +85,7 @@ class Identity:
         p = self.persons.get(person_id)
         if not p:
             raise ApiError(404, "unknown_person", person_id)
-        return {"signal": p.signal, "slack": p.slack, "phone": p.phone}
+        return {ch: getattr(p, ch) for ch in ADDRESSED}
 
 
 class Gateway:
@@ -126,8 +126,8 @@ class Gateway:
     def listed(self, channel: str, key: dict) -> str | None:
         """The `conversations` label of a group conversation, or None if it is not
         listed. Signal keys a group as {"group": id}, Slack a channel as
-        {"channel": id}."""
-        value = key.get("group") or key.get("channel")
+        {"channel": id}, Matrix a room as {"room": id} (GROUP_KEY)."""
+        value = key.get(GROUP_KEY.get(channel, "group"))
         for label, conv in self.cfg.conversations.items():
             if conv.channel == channel and conv.key == value:
                 return label
@@ -152,7 +152,8 @@ class Gateway:
     def shared(self) -> bool:
         """A conversations map or a direct_consumer is configured: consumers share the account."""
         a = self.cfg.adapters
-        return bool(self.cfg.conversations) or any(x is not None and x.direct_consumer for x in (a.signal, a.slack))
+        return (bool(self.cfg.conversations) or a.matrix is not None       # Matrix accounts each have an owner
+                or any(getattr(getattr(a, ch), "direct_consumer", None) for ch in MESSAGING))
 
     def _agent(self, name: str | None) -> bool:
         """A configured consumer without the admin scope: one that a conversation can be routed to.
@@ -554,6 +555,11 @@ class Gateway:
         }
         if m.extra:
             data.update(m.extra)
+        if m.addressee and self._agent(m.addressee):
+            # The platform says whom: a mention of a consumer's own account, or a direct message to it
+            serving = self.serving(m.channel, m.conversation_key, m.kind)
+            if serving is None or m.addressee in serving:
+                data["addressed_to"] = m.addressee
         if self.allowed(m.channel, m.sender["id"], person, m.conversation_key, m.kind):
             # "@account /help" and "/help @account" count; a mention of anyone else does not
             reply, route = self._help(m.channel, m.conversation_key, m.kind, self._without_self(m))
@@ -701,7 +707,12 @@ class Gateway:
         cid, person = k
         row = self.store.message_by_platform(cid, target_platform)
         text = " ".join(p.get("text", "") for p in parts if p.get("type") == "text")
-        if kind == "group" and (row is None or row["parts"] is None):
+        # No text kept means deleted only where the gateway keeps the text itself (no history
+        # API, as on Signal); Slack and Matrix keep it on the platform and the row has none.
+        adapter = self.messaging.get(channel)
+        kept_here = adapter is None or not adapter.capabilities.get("history")
+        if kind == "group" and (row is None or row["status"] in ("unaddressed", "deleted")
+                                or (row["parts"] is None and kept_here)):
             if row is None or row["status"] != "unaddressed":
                 return                                            # unknown, or deleted: nothing to say
             named = (getattr(getattr(self.cfg.adapters, channel, None), "groups", None) == "names"
@@ -903,7 +914,7 @@ class Gateway:
             return row["channel"], row["id"], json.loads(row["platform_key"])
         if "person_id" in to:
             addrs = self.identity.addresses(to["person_id"])
-            prefer = [to["channel"]] if to.get("channel") else ["signal", "slack"]
+            prefer = [to["channel"]] if to.get("channel") else list(MESSAGING)
             for ch in prefer:
                 usable = [a for a in addrs.get(ch) or [] if not self.opted_out(ch, a)]
                 if ch in self.messaging and usable:
@@ -1017,7 +1028,8 @@ class Gateway:
                 raise ApiError(422, "bad_thread", "thread must be a message in this conversation")
             thread_pid = m["thread_platform_id"] or m["platform_id"]
         try:
-            items = await adapter.history(json.loads(row["platform_key"]), thread_pid, limit)
+            items = await adapter.history(json.loads(row["platform_key"]), thread_pid, limit,
+                                          **({"consumer": consumer} if adapter.per_consumer else {}))
         except Unsupported as e:
             raise ApiError(422, "unsupported", str(e))
         for it in items:
@@ -1145,8 +1157,10 @@ class Gateway:
                 if (not isinstance(m, dict) or type(m.get("start")) is not int or m.get("length") != 1
                         or type(m.get("length")) is not int or not isinstance(m.get("id"), str)
                         or not MENTION_ID.fullmatch(m["id"]) or m["start"] < 0
+                        or m["id"].startswith("@") != (adapter.name == "matrix")
                         or raw[2 * m["start"]:2 * m["start"] + 2] != MENTION_MARK):
-                    raise ApiError(422, "bad_mentions", "each mention needs an id (an ACI or +number), length 1, "
+                    raise ApiError(422, "bad_mentions", "each mention needs an id (Signal: an ACI or +number; "
+                                                        "Matrix: @user:server), length 1, "
                                                         "and start at a U+FFFC in the text (UTF-16 code units)")
         # signal-cli measures a body in UTF-8 bytes: past 2000 it cuts the text and attaches the rest
         limit = adapter.capabilities.get("max_text_bytes")
@@ -1364,7 +1378,8 @@ class Gateway:
         if not adapter.capabilities.get("typing"):
             raise ApiError(422, "unsupported", f"{row['channel']} has no typing indicator")
         try:
-            await adapter.typing(json.loads(row["platform_key"]), on)
+            await adapter.typing(json.loads(row["platform_key"]), on,
+                                 **({"consumer": consumer} if adapter.per_consumer else {}))
         except Unsupported as e:
             raise ApiError(422, "unsupported", str(e))
 
