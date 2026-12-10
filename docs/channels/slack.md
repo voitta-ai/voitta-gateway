@@ -5,7 +5,7 @@ consumer contract are in the [README](../../README.md).
 
 ## App and features
 
-App: create it from [deploy/slack-app-manifest.yaml](deploy/slack-app-manifest.yaml) (a separate app from
+App: create it from [deploy/slack-app-manifest.yaml](../../deploy/slack-app-manifest.yaml) (a separate app from
 shmobster), put `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN` in `.env`.
 
 - **Messaging** over Socket Mode, with shmobster's lessons: a watchdog for sessions that reconnect

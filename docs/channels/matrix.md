@@ -37,9 +37,16 @@ one consumer. A person makes each account in a browser: matrix.org has API regis
    characters in groups of four). Keep the Element session: it is the account's first device
    and can verify others.
 3. Put the password and the recovery key in the environment (or the `env_file`) under the names
-   the config gives (`password_secret`, `recovery_key_secret`). In a shell profile use single
-   quotes: a password with `$` in double quotes is expanded by the shell and arrives wrong (the
-   login fails with `M_FORBIDDEN`). A gateway run by launchd sees the launchd environment, not
+   the config gives (`password_secret`, `recovery_key_secret`). In a shell profile quote both
+   in single quotes:
+
+   ```sh
+   export MATRIX_AGENT_PASSWORD='pa$$word'          # double quotes would expand $$ and $w
+   export MATRIX_AGENT_RECOVERY_KEY='EsTx xxxx ...' # the spaces are part of the key
+   ```
+
+   A password with `$` in double quotes is expanded by the shell and arrives wrong (the login
+   fails with `M_FORBIDDEN`); an unquoted recovery key is cut at its first space. A gateway run by launchd sees the launchd environment, not
    your shell's: after changing a secret, sync the environment to launchd again (or use the
    `env_file`) and restart the gateway.
 4. Invite the account to rooms **by its MXID** (`@agent:matrix.org`), never by email. An
@@ -152,8 +159,11 @@ The room is **open** when any of these holds; each reason is reported in words:
   guest needs an invite like anyone else, and Element sets `can_join` on private rooms by
   default, so it adds nothing there.
 
-To close a room in Element: Room settings > Security & Privacy, "Private (invite only)"; Roles &
-Permissions, "Invite users" to Admin. Element's default lets any member invite, so a new room is
+To close a room in Element, open its settings: click the room name in the room header and
+choose **Settings** (or right-click the room in the room list > Settings). Then:
+
+1. **Security & Privacy**: Access "Private (invite only)".
+2. **Roles & Permissions**: in the permissions list, "Invite users" to Admin. Element's default lets any member invite, so a new room is
 open until that is changed. Admins are who Element lists as Admin (power 100 by default), the room
 creator in room version 12, and anyone else at the level that can change the join rules or power
 levels. A state read that fails says nothing: the room counts as not
@@ -203,13 +213,25 @@ channel's openness cannot be read.
 - **Logs.** Each delivered message is logged with its account, room label, sender, event id and
   permalink, so an operator can open it from the log line.
 - **Restart.** The sync token is stored, so a restart delivers only what is new. The first sync
-  after a start asks for full state (the library keeps no room state on disk); on the very first
-  start ever, the room's recent past is skipped rather than delivered.
-- **"could not decrypt"** in the log: the device lacks that room key. With a recovery key the
-  gateway has already tried the backup for that room; the sender's client usually shares the key
-  later (the message is then lost to the agent, as in Element until the key arrives). If it
-  persists: check the device is verified (Element: the account's sessions), and that the
-  sender's client backs up keys.
+  after a start asks for full state: the library keeps the token and the keys on disk but no
+  room state, so an incremental sync from the stored token would leave it with no rooms, no
+  members and no power levels (no openness, no display names, no direct-chat detection). With
+  `full_state` the first sync returns every joined room's state and, in its timeline, only what
+  arrived since the token. On the very first start ever (no token) the room's recent past is
+  skipped rather than delivered.
+- **"could not decrypt"** in the log (a WARNING with the event id, room, sender, sender's device
+  and megolm session): the device lacks that room key. The gateway then:
+  1. asks for the key (`m.room_key_request` to the sender's devices and the account's own);
+  2. holds the event in memory, up to 500 per account for 24 hours;
+  3. after every sync, tries the held events again (a forwarded key arrives as a to-device
+     message), and every 10 minutes looks in the key backup for their rooms again;
+  4. delivers an event the moment it decrypts, as an ordinary `message.received` (or edit,
+     reaction, ...) with its original time, and logs "decrypted ... late". No other event type
+     exists for it: a consumer sees nothing until then.
+
+  After 24 hours it logs "gave up on ..." and drops the event; a restart drops what is held. If
+  it keeps happening: check the device is verified (Element: the account's sessions), and that
+  the sender's client backs up keys and shares them with verified devices.
 - **"recovery key not usable"**: wrong key, or recovery was reset in Element (a new key). Replace
   the secret and restart.
 - **Re-authentication.** A refused token re-logs in on the same device. A changed password needs
@@ -226,6 +248,17 @@ checked at the source in December 2026:
   Element regressed (#567, #570).
 - **mautrix-python** needs python-olm, i.e. libolm, which is deprecated and ships no macOS wheels.
 - **matrix-rust-sdk** has no Python binding on PyPI.
+
+Prior art, read before building this:
+
+- **nanobot** ([HKUDS/nanobot](https://github.com/HKUDS/nanobot), MIT, its Matrix channel):
+  matrix-nio; handles interactive SAS verification, encrypted attachments, `m.thread` and
+  `m.mentions`, with no key-backup restore. The reference for human-started emoji verification.
+- **Hermes Agent** ([NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent),
+  MIT, its Matrix gateway): mautrix, whose `OlmMachine.verify_with_recovery_key` takes the same
+  recovery key > secret storage > self-sign path as `matrix_keys`. Not adopted: it needs
+  python-olm (libolm) and a Postgres crypto store.
+- **loopzero-gateways**: TypeScript; not a fit for a Python gateway.
 
 The fork has the v12 fix and vodozemac, and is released often. Its risk: one organisation
 maintains it, and it holds the account's keys. Neither nio line supports key backup or

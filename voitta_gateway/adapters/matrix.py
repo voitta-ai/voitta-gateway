@@ -58,6 +58,9 @@ log = logging.getLogger(__name__)
 MAX_DOWNLOAD = 100 * 1024 * 1024
 TEXT_TYPES = {"m.text", "m.notice", "m.emote"}
 FILE_TYPES = {"m.image", "m.file", "m.audio", "m.video"}
+UNDECRYPTED_MAX = 500                                   # events held per account for a late key
+UNDECRYPTED_TTL = 24 * 3600
+BACKUP_RETRY_S = 600
 SEEN = 5000
 
 
@@ -82,6 +85,8 @@ class Account:
     direct: dict = field(default_factory=dict)      # m.direct: user id -> [room ids]
     task: asyncio.Task | None = None
     ready: asyncio.Event = field(default_factory=asyncio.Event)
+    undecrypted: OrderedDict = field(default_factory=OrderedDict)   # event id -> (room id, MegolmEvent, first seen)
+    backup_tried: float = 0.0
 
     @property
     def user_id(self) -> str:
@@ -215,6 +220,7 @@ class MatrixAdapter(MessagingAdapter):
                     self.gw.channel_state(self.name, True)
                 await self._handle(a, r, deliver=not fresh)
                 fresh = False
+                await self._retry_undecrypted(a)
                 await self._feed_backup(a)
                 backoff = 2.0
             except asyncio.CancelledError:
@@ -314,6 +320,55 @@ class MatrixAdapter(MessagingAdapter):
         except Exception:                                # noqa: BLE001
             return ev
 
+    async def _hold(self, a: Account, rid: str, ev) -> None:
+        """An event no key decrypts yet: say so, ask our other devices and the sender's for the key,
+        and keep it so it is delivered when the key arrives (by key forward or in the backup)."""
+        from nio.exceptions import LocalProtocolError
+        if ev.event_id in a.undecrypted:
+            return
+        log.warning("matrix %s: could not decrypt %s in %s from %s (device %s, session %s); key requested, "
+                    "held for %d h", a.user_id, ev.event_id, rid, ev.sender, ev.device_id, ev.session_id,
+                    UNDECRYPTED_TTL // 3600)
+        a.undecrypted[ev.event_id] = (rid, ev, time.time())
+        while len(a.undecrypted) > UNDECRYPTED_MAX:
+            a.undecrypted.popitem(last=False)
+        if not getattr(ev, "room_id", None):
+            ev.room_id = rid
+        try:
+            await a.client.request_room_key(ev)
+        except LocalProtocolError:
+            pass                                         # already asked for this session
+        except Exception as e:                           # noqa: BLE001 -- the hold still retries the backup
+            log.warning("matrix %s: key request for %s failed: %s", a.user_id, ev.event_id, type(e).__name__)
+
+    async def _retry_undecrypted(self, a: Account) -> None:
+        """After each sync: decrypt held events whose key arrived, and look in the backup again
+        every BACKUP_RETRY_S. Decrypted events go through as if they had just arrived."""
+        from nio import MegolmEvent
+        if not a.undecrypted:
+            return
+        now = time.time()
+        if a.backup and now - a.backup_tried >= BACKUP_RETRY_S:
+            a.backup_tried = now
+            for rid in {rid for rid, _, _ in a.undecrypted.values()}:
+                try:
+                    await a.keys.restore(a.client.olm, *a.backup, room_id=rid)
+                except Exception as e:                   # noqa: BLE001
+                    log.warning("matrix %s: backup lookup failed: %s", a.user_id, type(e).__name__)
+        for eid, (rid, ev, seen) in list(a.undecrypted.items()):
+            try:
+                out = a.client.decrypt_event(ev)
+            except Exception:                            # noqa: BLE001 -- still no key
+                out = ev
+            if not isinstance(out, MegolmEvent):
+                del a.undecrypted[eid]
+                log.info("matrix %s: decrypted %s in %s late (%.0f s)", a.user_id, eid, rid, now - seen)
+                await self._event(a, rid, out)
+            elif now - seen > UNDECRYPTED_TTL:
+                del a.undecrypted[eid]
+                log.warning("matrix %s: gave up on %s in %s: no key in %d h", a.user_id, eid, rid,
+                            UNDECRYPTED_TTL // 3600)
+
     async def _event(self, a: Account, rid: str, ev) -> None:
         from nio import MegolmEvent
         eid = getattr(ev, "event_id", None)
@@ -325,9 +380,8 @@ class MatrixAdapter(MessagingAdapter):
         if isinstance(ev, MegolmEvent):
             ev = await self._decrypt(a, rid, ev)
             if isinstance(ev, MegolmEvent):
-                if self._first(eid):
-                    log.warning("matrix %s: could not decrypt %s in %s (session %s)", a.user_id, eid, rid,
-                                ev.session_id[:8])
+                if eid not in self.seen:                 # another of our accounts may hold the key
+                    await self._hold(a, rid, ev)
                 return
             src = dict(ev.source or {})
         if not self._first(eid):
