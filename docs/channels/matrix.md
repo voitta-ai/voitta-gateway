@@ -279,6 +279,14 @@ APIs both share.
 ## Limits
 
 - No calls.
+- **Inbound files.** A file is downloaded only when its event declares a size, up to 100 MB. The
+  download streams and stops as soon as it passes the declared size or the cap. A file with no
+  declared size, a larger one, or one that runs past its size is not stored: the gateway logs a
+  WARNING, and the message is still delivered with the file part marked `missing`.
+- **Outbound files.** `max_attachment_mb` in `/v1/channels` is the homeserver's upload limit
+  (`m.upload.size` from `/_matrix/client/v1/media/config`), read at start and after every
+  reconnect; the smallest across accounts. 100 when the server states none. matrix.org states
+  1024.
 - A send with text and files goes out as one Matrix event per part. If a later part fails, the
   outbox retries the whole send, and the parts that already went out appear twice.
 - Removing a reaction works for reactions the gateway made since it started.
