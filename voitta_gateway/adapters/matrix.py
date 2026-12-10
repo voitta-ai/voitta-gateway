@@ -340,14 +340,17 @@ class MatrixAdapter(MessagingAdapter):
             log.info("matrix %s: joined direct chat from %s", a.user_id, inviter)
 
     def _conv(self, a: Account, rid: str, sender: str) -> tuple[dict, str, str | None]:
-        """(key, kind, peer) for a room as seen by account `a`."""
+        """(key, kind, peer) for a room as seen by account `a`. Direct only while the room holds
+        the account and one other person (joined or invited): m.direct can outlive a chat that
+        grew, and a grown chat is an unlisted group, which is not delivered."""
         if self.gw.listed(self.name, {"room": rid}):
             return {"room": rid}, "group", None
         room = a.client.rooms.get(rid)
-        others = [u for u in (room.users if room else {}) if u != a.user_id]
+        others = {u for u in (room.users if room else {}) if u != a.user_id}
         dm_peer = next((u for u, rooms in a.direct.items() if rid in rooms), None)
-        if dm_peer or (room and room.member_count <= 2 and len(others) == 1):
-            return {"user": dm_peer or others[0]}, "direct", dm_peer or others[0]
+        peer = dm_peer or (next(iter(others)) if len(others) == 1 else None)
+        if room and peer and others == {peer}:
+            return {"user": peer}, "direct", peer
         return {"room": rid}, "group", None
 
     async def _decrypt(self, a: Account, rid: str, ev):

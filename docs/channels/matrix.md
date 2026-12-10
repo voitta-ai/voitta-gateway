@@ -279,6 +279,10 @@ APIs both share.
 ## Limits
 
 - No calls.
+- **Direct chats that grow.** A room is a direct chat only while it holds the account and one
+  other person (joined or invited), whatever `m.direct` says. Once a third person is in it, it
+  is an unlisted group: nothing from it is delivered, and replies to the earlier peer open a new
+  direct chat.
 - **Inbound files.** A file is downloaded only when its event declares a size, up to 100 MB. The
   download streams and stops as soon as it passes the declared size or the cap. A file with no
   declared size, a larger one, or one that runs past its size is not stored: the gateway logs a
