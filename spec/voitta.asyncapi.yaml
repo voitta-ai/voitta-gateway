@@ -378,6 +378,7 @@ components:
                 person_id: {$ref: "#/components/schemas/PersonId"}
                 sender: {$ref: "#/components/schemas/Sender"}
                 parts: {type: array, items: {$ref: "#/components/schemas/Part"}}
+                thread: {type: [string, "null"], description: "the original's thread root platform id, as on message.received; null outside a thread or when the original was never seen"}
                 mentions:
                   type: array
                   description: "Signal: the edited text's own, as on message.received; they replace the original's"
