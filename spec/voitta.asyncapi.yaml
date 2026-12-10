@@ -266,6 +266,7 @@ components:
                 addressed: {type: boolean, description: "DM, the agent was mentioned, or (groups: names) a serving agent was named"}
                 addressed_by_edit: {const: true, description: "an edit of a group message that addressed no one now addresses this consumer; message_id is the original's"}
                 addressed_to: {$ref: "#/components/schemas/AddressedTo"}
+                continues: {type: string, pattern: "^msg_", description: "Signal groups, opt-in (adapters.signal.file_followup_s): this message is only files, sent by the sender of the addressed message named here within that many seconds after it, and goes to the same consumer. A picture sent as its own message right after the text it belongs to."}
                 conversation: {type: string, description: "label in gateway.yaml conversations (mapped groups only)"}
                 timestamp: {type: integer, description: "Signal: the message's sent timestamp (ms), which Signal uses as its id"}
                 mentions:

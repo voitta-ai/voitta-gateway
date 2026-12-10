@@ -254,6 +254,14 @@ adapters:
   reach it: names mode cannot tell talking about an agent from talking to it. Other chatter
   still reaches no one, and a group whose entry
   names no `consumers` has no names to match.
+- **A picture right behind the text (Signal, opt-in).** A sender often sends the text, then the
+  picture as its own message a moment later, and that message mentions no one. With
+  `file_followup_s: 5` under `adapters.signal`, a group message of files only, from the sender of
+  an addressed message and sent within 5 s after it (by the sender's own timestamps), goes to the
+  same consumer (or consumers) as its own `message.received`, with `continues` naming the
+  addressed message.
+  Later files, or files from anyone else, stay unaddressed. Off (0) by default. Consumers that
+  do not know `continues` see a file-only addressed message.
 - **DMs** go to the consumer that last sent into that conversation, else `direct_consumer`. Any
   consumer may start a DM that has no messages yet; only the consumers serving a DM act in it.
   An operator's admin send does not take a DM or a thread over. One person is one DM whichever

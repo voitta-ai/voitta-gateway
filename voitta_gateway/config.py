@@ -68,6 +68,9 @@ class SignalConfig(BaseModel):
     # listed under `conversations`, and no flag turns that off.
     send_read_receipts: bool = False
     groups: Literal["mention", "names", "all", "ignore"] = "mention"   # names: a serving agent's name also counts
+    # A group message of files only, from the sender of an addressed message and sent within
+    # this many seconds after it, goes to the same consumer with `continues`. 0 = off.
+    file_followup_s: float = 0
     calls: bool = False
     route: str | None = None
     direct_consumer: str | None = None              # gets 1:1 messages; unset = every consumer
