@@ -842,7 +842,8 @@ class Gateway:
                     self.unaddressed.drop(label, row["id"])
             return
         if row:
-            self.store.set_message(row["id"], parts=None, mentions=None)   # a mention is who was named: gone with the text
+            self.store.set_message(row["id"], parts=None, mentions=None,   # a mention is who was named: gone with the text
+                                   files=None)
         self.events.append("message.deleted", self.source(channel),
                            {"conversation_id": cid, "message_id": row["id"] if row else None,
                             "platform_id": target_platform, "person_id": person,
@@ -1041,10 +1042,27 @@ class Gateway:
         for it in items:
             known = self.store.message_by_platform(cid, it["platform_id"])
             it["message_id"] = known["id"] if known else None
+            self._stored_files(it, known)
             if it["sender"].get("kind") == "self":                # which consumer sent it, as on Signal
                 it["sender"]["consumer"] = known["consumer"] if known else None
             it["person_id"] = self.identity.lookup(row["channel"], it["sender"].get("id"))
         return items
+
+    def _stored_files(self, item: dict, known) -> None:
+        """A platform-history item's file parts come without an attachment id: fill each from the
+        copy the gateway stored when the message was delivered, so a consumer can fetch it again.
+        Only when the stored ids line up with the item's file parts; a file the gateway did not
+        fetch, or no longer has, stays missing."""
+        files = [p for p in item.get("parts") or [] if p.get("type") == "file"]
+        ids = json.loads(known["files"]) if known and known["files"] else []
+        if not ids or len(ids) != len(files):
+            return
+        for p, aid in zip(files, ids):
+            f = self.store.file(aid) if aid and not p.get("attachment_id") else None
+            if f:
+                p.update(attachment_id=aid, content_type=f["content_type"] or p.get("content_type"),
+                         filename=f["filename"] or p.get("filename"), size=f["size"], sha256=f["sha256"])
+                p.pop("missing", None)
 
     def _recorded_history(self, conv, limit: int, unaddressed: bool = False, before: str | None = None,
                           since: str | None = None) -> list[dict]:
@@ -1123,8 +1141,13 @@ class Gateway:
         naming two people came back from history as "help @someone and
         @someone", and the model answered that nobody had been named."""
         a = self.messaging.get(data["channel"])
-        if a is None or a.capabilities.get("history"):
-            return                                                # the platform keeps it
+        if a is None:
+            return
+        if a.capabilities.get("history"):                        # the platform keeps it, but not our copy
+            files = [p.get("attachment_id") for p in data["parts"] if p.get("type") == "file"]
+            if any(files):                                        # so history can hand out the stored file
+                self.store.set_message(data["message_id"], files=json.dumps(files))
+            return
         self.store.set_message(data["message_id"], sender=json.dumps(data["sender"]),
                                parts=json.dumps(data["parts"]), time=at,
                                mentions=json.dumps(data.get("mentions") or []))

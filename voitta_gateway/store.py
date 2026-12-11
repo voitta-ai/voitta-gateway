@@ -51,7 +51,9 @@ CREATE TABLE IF NOT EXISTS messages (
     sender TEXT,                     -- JSON, inbound only
     parts TEXT,                      -- JSON; kept for platforms with no history API (Signal)
     mentions TEXT,                   -- JSON; message-level, offsets into the text part
-    time TEXT
+    time TEXT,
+    files TEXT                       -- JSON; attachment ids of a delivered message's file parts, in
+                                     -- order, for platforms with a history API (Matrix, Slack)
 );
 CREATE INDEX IF NOT EXISTS messages_platform ON messages (conversation_id, platform_id);
 CREATE INDEX IF NOT EXISTS messages_platform_only ON messages (platform_id);
@@ -139,7 +141,7 @@ class Store:
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
         have = {r["name"] for r in self.q("PRAGMA table_info(messages)")}
-        for col in ("consumer", "sender", "parts", "time", "mentions"):  # databases from before #1 items 3-4
+        for col in ("consumer", "sender", "parts", "time", "mentions", "files"):  # databases from before #1 items 3-4
             if col not in have:
                 self.x(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
         self.x("CREATE TABLE IF NOT EXISTS poll_votes (message_id TEXT PRIMARY KEY, count INTEGER NOT NULL)")
