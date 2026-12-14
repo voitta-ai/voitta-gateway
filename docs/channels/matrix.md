@@ -258,7 +258,8 @@ checked at the source in December 2026:
 - **mautrix-python** needs python-olm, i.e. libolm, which is deprecated and ships no macOS wheels.
 - **matrix-rust-sdk** has no Python binding on PyPI.
 
-Prior art, read before building this:
+Prior art, found after this was mostly built and compared afterwards
+([comparison on #35](https://github.com/voitta-ai/voitta-gateway/issues/35#issuecomment-7596136871)):
 
 - **nanobot** ([HKUDS/nanobot](https://github.com/HKUDS/nanobot), MIT, its Matrix channel):
   matrix-nio; handles interactive SAS verification, encrypted attachments, `m.thread` and
