@@ -97,6 +97,7 @@ class Gateway:
         self.messaging: dict[str, MessagingAdapter] = {}
         self.voice: dict[str, CallAdapter] = {}
         self.channel_up: dict[str, bool] = {}
+        self.channel_since: dict[str, str] = {}               # when channel_up last changed (ISO)
         self.outbox = None        # set by app wiring (outbox.Outbox)
         self.calls = None         # set by app wiring (calls.CallManager)
         self._speech_http: httpx.AsyncClient | None = None
@@ -461,6 +462,7 @@ class Gateway:
         if self.channel_up.get(channel) == up:
             return
         self.channel_up[channel] = up
+        self.channel_since[channel] = ms_to_iso(time.time() * 1000)
         self.events.append("channel.up" if up else "channel.down", self.source(channel),
                            {"channel": channel, "detail": detail})
 
@@ -1419,11 +1421,12 @@ class Gateway:
         for name, a in self.messaging.items():
             out.append({"channel": name, "account": a.account, "messaging": a.capabilities,
                         "calls": self.voice[name].call_capabilities if name in self.voice else None,
-                        "up": self.channel_up.get(name, False)})
+                        "up": self.channel_up.get(name, False), "since": self.channel_since.get(name)})
         for name, v in self.voice.items():
             if name not in self.messaging:
                 out.append({"channel": name, "account": getattr(v, "account", ""), "messaging": None,
-                            "calls": v.call_capabilities, "up": self.channel_up.get(name, False)})
+                            "calls": v.call_capabilities, "up": self.channel_up.get(name, False),
+                            "since": self.channel_since.get(name)})
         return out
 
     async def start(self) -> None:

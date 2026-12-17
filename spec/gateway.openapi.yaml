@@ -983,7 +983,7 @@ components:
 
     Channel:
       type: object
-      required: [channel, account, messaging, calls, up]
+      required: [channel, account, messaging, calls, up, since]
       properties:
         channel: {$ref: "#/components/schemas/ChannelName"}
         account: {type: string}
@@ -1026,6 +1026,7 @@ components:
             transfer: {type: array, items: {type: string, enum: [blind, warm]}}
             audio: {type: string}
         up: {type: boolean}
+        since: {type: [string, "null"], format: date-time, description: "when `up` last changed, since the gateway started; null when the channel has not reported yet. Tells a reconnect a few seconds old from an outage"}
 
     Identity:
       type: object
