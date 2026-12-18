@@ -386,8 +386,11 @@ class Gateway:
                 except Exception as exc:          # noqa: BLE001 -- unknown admits no one by membership
                     failed = True
                     if label in getattr(self, "_openness", {}) or label not in unreadable:
-                        log.warning("group %s: could not read its openness (%s); treated as not closed",
-                                    label, type(exc).__name__)   # once per change, not every 2 s
+                        # Before its channel first comes up (startup) this is expected, not a warning.
+                        up = self.channel_up.get(self.cfg.conversations[label].channel)
+                        log.log(logging.WARNING if up else logging.INFO,
+                                "group %s: could not read its openness (%s); admitting no one by"
+                                " membership until it can be read", label, type(exc).__name__)
                     unreadable.add(label)
                     self._forget_openness(label)
                 else:
