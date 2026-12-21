@@ -49,7 +49,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ..config import MatrixAccount, MatrixConfig
-from .base import Inbound, MessagingAdapter, NotMember, PermanentError
+from .base import Inbound, MessagingAdapter, NotMember, PermanentError, Unsupported
 from .matrix_keys import AccountKeys, KeysError
 from .matrix_text import permalink, read, render
 
@@ -616,6 +616,36 @@ class MatrixAdapter(MessagingAdapter):
     # ================================================================ outbound
     def direct_key(self, address: str) -> dict:
         return {"user": address.strip()}
+
+    async def set_avatar(self, path: str, data: bytes, content_type: str, sha256: str,
+                         consumer: str | None = None) -> str:
+        """The calling consumer's own account only, never another's. Uploaded unencrypted: a
+        profile picture is public to whoever can see the account. "unchanged" when the gateway
+        last set this image and the account's avatar_url is still the one it set."""
+        from nio import ProfileGetAvatarResponse, ProfileSetAvatarResponse
+        a = self.by_consumer.get(consumer)
+        if a is None:
+            raise Unsupported(f"consumer {consumer} owns no Matrix account")
+        if not a.ready.is_set() or not a.client:
+            raise ConnectionError("matrix has not synced yet")
+        last = self.gw.store.avatar(self.name, a.user_id)
+        if last and last["sha256"] == sha256:
+            cur = await a.client.get_avatar(a.user_id)
+            if not isinstance(cur, ProfileGetAvatarResponse):
+                raise ConnectionError(f"matrix {getattr(cur, 'message', cur)}")
+            if cur.avatar_url == last["ref"]:
+                return "unchanged"
+        up, _ = await a.client.upload(io.BytesIO(data), content_type=content_type,
+                                      filename="avatar" + (mimetypes.guess_extension(content_type) or ""),
+                                      encrypt=False, filesize=len(data))
+        if not hasattr(up, "content_uri"):
+            raise ConnectionError(f"matrix upload failed: {getattr(up, 'message', up)}")
+        r = await a.client.set_avatar(up.content_uri)
+        if not isinstance(r, ProfileSetAvatarResponse):
+            raise ConnectionError(f"matrix {getattr(r, 'message', r)}")
+        self.gw.store.set_avatar(self.name, a.user_id, sha256, up.content_uri)
+        log.info("matrix %s: avatar set (%s)", a.user_id, sha256[:12])
+        return "set"
 
     def _as(self, consumer: str | None, rid: str | None = None, event_id: str | None = None) -> Account:
         """The account an operation goes out as: the one that sent the event (edits, deletes), else

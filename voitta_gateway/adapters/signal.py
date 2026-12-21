@@ -591,6 +591,17 @@ class SignalAdapter(MessagingAdapter, CallAdapter):
             reasons.append("members other than admins can add members")
         return {"members": [m for m in members if m["id"]], "open": reasons}
 
+    async def set_avatar(self, path: str, data: bytes, content_type: str, sha256: str) -> str:
+        """signal-cli updateProfile --avatar: only the picture; name and about are kept. Signal
+        gives no cheap read-back, so "unchanged" means the gateway last set this same image."""
+        last = self.gw.store.avatar(self.name, self.account)
+        if last and last["sha256"] == sha256:
+            return "unchanged"
+        await self._rpc("updateProfile", avatar=path)
+        self.gw.store.set_avatar(self.name, self.account, sha256)
+        log.info("signal: avatar set (%s)", sha256[:12])
+        return "set"
+
     async def _rpc(self, method: str, timeout: float = 60, **params):
         if not self.rpc:
             raise ConnectionError("signal-cli is not connected")

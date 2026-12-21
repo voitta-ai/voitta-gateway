@@ -78,6 +78,11 @@ class MessagingAdapter:
         """Conversation key for a 1:1 conversation with `address` (agent-initiated sends)."""
         raise Unsupported("starting conversations")
 
+    async def set_avatar(self, path: str, data: bytes, content_type: str, sha256: str) -> str:
+        """Set the profile picture of the gateway's own account; per-consumer adapters also take
+        `consumer=`. Returns "set" or "unchanged"."""
+        raise Unsupported(f"{self.name} has no profile picture the gateway can set")
+
 
 class CallAdapter:
     name: str = ""

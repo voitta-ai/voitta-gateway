@@ -199,7 +199,7 @@ class Adapters(BaseModel):
 
 class Consumer(BaseModel):
     token_secret: str
-    scopes: list[str] = ["events:read"]             # events:read messages:send calls:control admin
+    scopes: list[str] = ["events:read"]             # events:read messages:send calls:control profile:write admin
     events: list[str] = ["*"]                       # type patterns, e.g. message.*
     names: list[str] = []                           # name keywords that address this consumer
     label: str | None = None                        # prefixed to its outbound text ("label: ...")

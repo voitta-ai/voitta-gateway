@@ -209,6 +209,13 @@ def build_api(gw: Gateway) -> FastAPI:
         return {"conversation_id": cid,
                 "messages": await gw.history(cid, thread, limit, p.name, unaddressed, before, since)}
 
+    # ------------------------------------------------------------ profile
+    @app.post("/v1/profile/avatar")
+    async def avatar(data: dict = Depends(body), p: Principal = Depends(need("profile:write"))):
+        if not data.get("attachment_id"):
+            raise ApiError(422, "bad_attachment", "attachment_id is required")
+        return await gw.set_avatar(p.name, data["attachment_id"])
+
     # ------------------------------------------------------------ attachments
     @app.post("/v1/attachments")
     async def upload(request: Request, p: Principal = Depends(need("messages:send")),
