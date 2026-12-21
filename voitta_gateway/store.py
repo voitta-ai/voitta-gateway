@@ -144,6 +144,8 @@ class Store:
         for col in ("consumer", "sender", "parts", "time", "mentions", "files"):  # databases from before #1 items 3-4
             if col not in have:
                 self.x(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
+        self.x("CREATE TABLE IF NOT EXISTS avatars (channel TEXT NOT NULL, account TEXT NOT NULL,"
+               " sha256 TEXT NOT NULL, ref TEXT, created REAL NOT NULL, PRIMARY KEY (channel, account))")
         self.x("CREATE TABLE IF NOT EXISTS poll_votes (message_id TEXT PRIMARY KEY, count INTEGER NOT NULL)")
         self.files = path.parent / "files"
         self.files.mkdir(parents=True, exist_ok=True)
@@ -256,3 +258,10 @@ class Store:
 
     def file(self, aid: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM attachments WHERE id=?", aid)
+
+    # ---------------- the account's own avatar ----------------
+    def avatar(self, channel: str, account: str) -> sqlite3.Row | None:
+        return self.one("SELECT * FROM avatars WHERE channel=? AND account=?", channel, account)
+
+    def set_avatar(self, channel: str, account: str, sha256: str, ref: str | None = None) -> None:
+        self.x("INSERT OR REPLACE INTO avatars VALUES (?,?,?,?,?)", channel, account, sha256, ref, time.time())

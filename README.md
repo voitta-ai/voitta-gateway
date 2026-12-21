@@ -161,6 +161,8 @@ POST /v1/conversations/{id}/typing    {on}
 GET  /v1/conversations/{id}/history  ?thread=<message_id>&limit=25   (Slack)
                                       ?before=<message_id>&since=<iso>&limit=200 (Signal)
 POST /v1/attachments                  raw body (+ X-Filename)  ·  GET /v1/attachments/{id}
+POST /v1/profile/avatar               {attachment_id} -> per channel set|unchanged|unsupported|failed
+                                      (scope profile:write: the account's own picture, PNG/JPEG <= 5 MB)
 GET  /v1/events                       SSE; resume with Last-Event-ID or ?after=evt_N (after=now)
 GET  /v1/events/poll                  ?after=&types=message.*,call.*&wait=10
 POST /v1/calls                        {to: "+1…" | {person_id}, via: phone|signal, route?} -> 202

@@ -14,6 +14,7 @@ import mimetypes
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 
@@ -1418,6 +1419,35 @@ class Gateway:
                                  **({"consumer": consumer} if adapter.per_consumer else {}))
         except Unsupported as e:
             raise ApiError(422, "unsupported", str(e))
+
+    AVATAR_MAX = 5 * 1024 * 1024
+    AVATAR_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg"}
+
+    async def set_avatar(self, consumer: str, attachment_id: str) -> dict:
+        """Make an uploaded PNG or JPEG the profile picture of the gateway's own account on every
+        messaging channel that has one (Matrix: the caller's own account). The image is checked
+        before any channel is touched. Per channel: set, unchanged, unsupported or failed."""
+        f = self.store.file(str(attachment_id or ""))
+        if not f:
+            raise ApiError(422, "unknown_attachment", "attachment_id is not an uploaded attachment")
+        if f["size"] > self.AVATAR_MAX:
+            raise ApiError(413, "too_large", f"an avatar is at most {self.AVATAR_MAX // (1024 * 1024)} MB")
+        data = Path(f["path"]).read_bytes()
+        ctype = next((t for magic, t in self.AVATAR_TYPES.items() if data.startswith(magic)), None)
+        if ctype is None:                                 # the bytes decide, not the upload's header
+            raise ApiError(415, "not_an_image", "an avatar is a PNG or JPEG image")
+        out = {}
+        for name, a in self.messaging.items():
+            try:
+                status = await a.set_avatar(f["path"], data, ctype, f["sha256"],
+                                            **({"consumer": consumer} if a.per_consumer else {}))
+                out[name] = {"status": status}
+            except Unsupported as e:
+                out[name] = {"status": "unsupported", "reason": str(e)}
+            except Exception as e:                        # noqa: BLE001 -- one channel's failure is its own
+                log.warning("avatar on %s failed: %s", name, type(e).__name__)
+                out[name] = {"status": "failed", "reason": str(e) or type(e).__name__}
+        return {"channels": out}
 
     def channels(self) -> list[dict]:
         out = []
