@@ -1,5 +1,5 @@
 """voitta-gateway: one API in front of Signal, Slack and the phone network."""
 
-__version__ = "0.6.4"
+__version__ = "0.6.5"
 EVENT_PREFIX = "ai.voitta."
 MEDIA_PROTOCOL = "voitta-media/1"
