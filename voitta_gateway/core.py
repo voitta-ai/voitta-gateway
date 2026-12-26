@@ -437,7 +437,10 @@ class Gateway:
             p = self.cfg.persons.get(pid) if pid else None
             out.append({"id": mem["id"], "admin": mem["admin"], "self": bool(mem.get("self")),
                         "person_id": pid, "agent": bool(p and p.agent)})
-        return {"label": label, "admit": conv.admit, "members": out,
+        # The id that a send to the label gets. It stands next to the members, because gateway.yaml
+        # can give a label to another group.
+        _, cid, _ = self.resolve_target({"conversation": label})
+        return {"label": label, "conversation_id": cid, "admit": conv.admit, "members": out,
                 "open": bool(info["open"]), "reasons": info["open"]}
 
     def check_scope(self, consumer: str | None, channel: str, key: dict, kind: str, op: str = "act") -> None:

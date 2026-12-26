@@ -237,7 +237,8 @@ adapters:
   members -- account id, admin, `person_id` and `agent` from `persons`, never a profile name --
   and says whether the group is `open`: a group link is on (signal-cli cannot tell whether it
   needs approval), or members other than admins can add members. A consumer can refuse to serve
-  an open group. `persons` entries take `agent: true` for other agents, so a consumer can limit
+  an open group. The answer also has the group's `conversation_id`, by which a consumer reads
+  its history. `persons` entries take `agent: true` for other agents, so a consumer can limit
   how often it answers them.
 - **What was said before the agent was asked (Signal and Matrix, opt-in).** A group message that
   addresses no one reaches no agent, so "@ada see above" finds nothing above. With
