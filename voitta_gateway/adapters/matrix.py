@@ -361,7 +361,7 @@ class MatrixAdapter(MessagingAdapter):
         for label, conv in self.gw.cfg.conversations.items():
             if conv.channel != self.name or conv.key in a.client.rooms:
                 continue
-            r = await a.client.join(conv.key)
+            r = await self._watched(a, a.client.join(conv.key))
             if isinstance(r, JoinResponse):
                 log.info("matrix %s: joined listed room %s", a.user_id, label)
 
