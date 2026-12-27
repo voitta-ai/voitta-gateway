@@ -140,7 +140,7 @@ room version 12 on, have no `:server` part: never split one on `:`.
   `m.direct`) is a direct conversation, keyed by the other person as on Signal. Direct-chat
   invites are ignored unless `accept_direct_invites: true`, and then accepted only from senders
   the policy lets through. An agent that sends to a person with no direct chat yet opens one
-  (encrypted, invite-only) and records it in `m.direct`.
+  (encrypted, invite-only) and records it in `m.direct`. Typing and history open none.
 - **Several accounts in one room** make one conversation. Each account syncs; an event is handled
   once, by event id. A message goes to the consumer whose account it mentions (pill or
   `m.mentions`), or whose account sent the message it replies to; else to the conversation's
@@ -227,6 +227,9 @@ channel's openness cannot be read.
   `full_state` the first sync returns every joined room's state and, in its timeline, only what
   arrived since the token. On the very first start ever (no token) the room's recent past is
   skipped rather than delivered.
+- **Homeserver down, hung or throttling.** Outbound messages wait in the outbox and go out when
+  the homeserver is back. History, typing and members answer 503 `unavailable` after 8 seconds,
+  with the reason in the log. A profile picture is reported as `failed` within about a minute.
 - **"could not decrypt"** in the log (a WARNING with the event id, room, sender, sender's device
   and megolm session): the device lacks that room key. The gateway then:
   1. asks for the key (`m.room_key_request` to the sender's devices and the account's own);

@@ -37,6 +37,7 @@ identity, hence matrix_keys. docs/channels/matrix.md has the trade-offs.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import logging
@@ -62,6 +63,9 @@ FILE_TYPES = {"m.image", "m.file", "m.audio", "m.video"}
 UNDECRYPTED_MAX = 500                                   # events held per account for a late key
 UNDECRYPTED_TTL = 24 * 3600
 BACKUP_RETRY_S = 600
+ANSWER_S = 8                                            # an API request waits this long: callers often stop at 10
+UPLOAD_S = 60                                           # the same for a profile picture's upload, up to 5 MB
+REFUSALS = {"M_FORBIDDEN", "M_UNKNOWN_TOKEN", "M_TOO_LARGE", "M_BAD_JSON", "M_NOT_JSON"}    # a retry cannot help
 SEEN = 5000
 
 
@@ -71,6 +75,26 @@ def _server(user_id: str) -> str:
 
 def _local(user_id: str) -> str:
     return user_id[1:].split(":", 1)[0]
+
+
+def _error(r) -> Exception:
+    """A homeserver's error response as the core expects it: refused for good, or retry."""
+    msg = f"matrix {getattr(r, 'message', r)}"
+    retval = PermanentError(msg) if getattr(r, "status_code", None) in REFUSALS else ConnectionError(msg)
+    return retval
+
+
+@contextlib.asynccontextmanager
+async def _answer_within(seconds: float):
+    """Around a homeserver call that an API request or the openness loop waits for. nio repeats a
+    call without end while the homeserver is down, hung or throttling. The outbox needs that: it
+    holds a send until the homeserver is back. A request needs an answer. Never around the creation
+    of a room: the homeserver may finish it after the cut, and the next try creates a second one."""
+    try:
+        async with asyncio.timeout(seconds):
+            yield
+    except TimeoutError:
+        raise ConnectionError(f"matrix: the homeserver did not answer in {seconds:g} s")
 
 
 @dataclass
@@ -630,17 +654,20 @@ class MatrixAdapter(MessagingAdapter):
             raise ConnectionError("matrix has not synced yet")
         last = self.gw.store.avatar(self.name, a.user_id)
         if last and last["sha256"] == sha256:
-            cur = await a.client.get_avatar(a.user_id)
+            async with _answer_within(ANSWER_S):
+                cur = await a.client.get_avatar(a.user_id)
             if not isinstance(cur, ProfileGetAvatarResponse):
                 raise ConnectionError(f"matrix {getattr(cur, 'message', cur)}")
             if cur.avatar_url == last["ref"]:
                 return "unchanged"
-        up, _ = await a.client.upload(io.BytesIO(data), content_type=content_type,
-                                      filename="avatar" + (mimetypes.guess_extension(content_type) or ""),
-                                      encrypt=False, filesize=len(data))
+        async with _answer_within(UPLOAD_S):
+            up, _ = await a.client.upload(io.BytesIO(data), content_type=content_type,
+                                          filename="avatar" + (mimetypes.guess_extension(content_type) or ""),
+                                          encrypt=False, filesize=len(data))
         if not hasattr(up, "content_uri"):
             raise ConnectionError(f"matrix upload failed: {getattr(up, 'message', up)}")
-        r = await a.client.set_avatar(up.content_uri)
+        async with _answer_within(ANSWER_S):
+            r = await a.client.set_avatar(up.content_uri)
         if not isinstance(r, ProfileSetAvatarResponse):
             raise ConnectionError(f"matrix {getattr(r, 'message', r)}")
         self.gw.store.set_avatar(self.name, a.user_id, sha256, up.content_uri)
@@ -662,9 +689,9 @@ class MatrixAdapter(MessagingAdapter):
                 return a
         raise PermanentError("no Matrix account is in that room")
 
-    async def _room(self, a: Account, key: dict) -> str:
+    async def _room(self, a: Account, key: dict, create: bool = True) -> str | None:
         """The room for a key as account `a` sees it: a listed room, or its direct chat with a person
-        (created, encrypted, when there is none)."""
+        (when there is none: created, encrypted, or None without `create`)."""
         await a.ready.wait()                             # rooms are known after the first sync
         if "room" in key:
             if a.client.rooms and key["room"] not in a.client.rooms:
@@ -681,6 +708,8 @@ class MatrixAdapter(MessagingAdapter):
         for rid in a.client.rooms:
             if one_to_one(rid):
                 return rid
+        if not create:
+            return None
         from nio import RoomCreateResponse, RoomPreset
         r = await a.client.room_create(is_direct=True, invite=[user], preset=RoomPreset.trusted_private_chat,
                                        initial_state=[{"type": "m.room.encryption", "state_key": "",
@@ -710,11 +739,7 @@ class MatrixAdapter(MessagingAdapter):
         await self._encrypted(a, rid)
         r = await a.client.room_send(rid, etype, content, ignore_unverified_devices=True)
         if not isinstance(r, RoomSendResponse):
-            status = getattr(r, "status_code", None) or ""
-            msg = f"matrix {getattr(r, 'message', r)}"
-            if status in ("M_FORBIDDEN", "M_UNKNOWN_TOKEN", "M_TOO_LARGE", "M_BAD_JSON", "M_NOT_JSON"):
-                raise PermanentError(msg)
-            raise ConnectionError(msg)
+            raise _error(r)
         self._remember(self.sent, r.event_id, a.user_id)
         rel = (content.get("m.relates_to") or {}).get("rel_type") or "reply" if content.get("m.relates_to") else "new"
         log.info("matrix %s out %s %s in %s (%s): %s %s", a.user_id, etype, rel, self._label(rid), rid, r.event_id,
@@ -828,21 +853,30 @@ class MatrixAdapter(MessagingAdapter):
         self._remember(self.reactions, k, eid)
 
     async def typing(self, key, on, consumer=None):
+        from nio import RoomTypingResponse
         a = self._as(consumer, key.get("room"))
-        rid = await self._room(a, key)
-        await a.client.room_typing(rid, typing_state=on, timeout=30000)
+        async with _answer_within(ANSWER_S):
+            rid = await self._room(a, key, create=False)
+            if rid is None:
+                return                                   # no chat with that person yet: nobody would see it
+            r = await a.client.room_typing(rid, typing_state=on, timeout=30000)
+        if not isinstance(r, RoomTypingResponse):
+            raise _error(r)
 
     async def history(self, key, thread_platform_id, limit, consumer=None):
         """Newest last, decrypted. With a thread: its root and the messages in it, from the recent
         room history (the last few hundred events)."""
         from nio import MegolmEvent, RoomMessagesResponse
         a = self._as(consumer, key.get("room"))
-        rid = await self._room(a, key)
         limit = max(1, min(int(limit), 200))
         want = limit if not thread_platform_id else 300
-        r = await a.client.room_messages(rid, start=None, limit=want)
+        async with _answer_within(ANSWER_S):
+            rid = await self._room(a, key, create=False)
+            if rid is None:
+                return []
+            r = await a.client.room_messages(rid, start=None, limit=want)
         if not isinstance(r, RoomMessagesResponse):
-            raise ConnectionError(f"matrix {getattr(r, 'message', r)}")
+            raise _error(r)
         out = []
         for ev in reversed(r.chunk):
             if isinstance(ev, MegolmEvent):
@@ -889,7 +923,8 @@ class MatrixAdapter(MessagingAdapter):
         a = next((x for x in self.accounts if x.client and rid in x.client.rooms), None)
         if a is None:
             raise NotMember("no Matrix account of this gateway is in that room")
-        r = await a.client.room_get_state(rid)
+        async with _answer_within(ANSWER_S):
+            r = await a.client.room_get_state(rid)
         if not isinstance(r, RoomGetStateResponse):
             raise ConnectionError(f"matrix {getattr(r, 'message', r)}")
         state = {(e.get("type"), e.get("state_key")): e for e in r.events}
