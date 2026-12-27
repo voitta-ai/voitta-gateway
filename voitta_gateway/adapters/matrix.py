@@ -66,6 +66,8 @@ BACKUP_RETRY_S = 600
 ANSWER_S = 8                                            # an API request waits this long: callers often stop at 10
 UPLOAD_S = 60                                           # the same for a profile picture's upload, up to 5 MB
 REFUSALS = {"M_FORBIDDEN", "M_UNKNOWN_TOKEN", "M_TOO_LARGE", "M_BAD_JSON", "M_NOT_JSON"}    # a retry cannot help
+# No sync for this long: down. A blip of 50 s can take 111: a poll of 30, nio's next try at 51, a poll of 30
+SILENT_S = 115
 SEEN = 5000
 
 
@@ -110,6 +112,7 @@ class Account:
     direct: dict = field(default_factory=dict)      # m.direct: user id -> [room ids]
     task: asyncio.Task | None = None
     ready: asyncio.Event = field(default_factory=asyncio.Event)
+    up: bool = False                                # it syncs now, see _report
     upload_mb: float | None = None                  # the homeserver's m.upload.size, in MB
     undecrypted: OrderedDict = field(default_factory=OrderedDict)   # event id -> (room id, MegolmEvent, first seen)
     backup_tried: float = 0.0
@@ -149,6 +152,9 @@ class MatrixAdapter(MessagingAdapter):
     async def start(self, gw) -> None:
         self.gw = gw
         logging.getLogger("nio").setLevel(max(logging.WARNING, log.getEffectiveLevel()))  # per-event chatter
+        for a in self.accounts:
+            if a.up:                                     # an embedded gateway, stopped and started again
+                self._report(a, False, "started again")
         for a in self.accounts:
             await self._login(a)
             a.task = asyncio.create_task(self._run(a), name=f"matrix-{_local(a.user_id)}")
@@ -223,6 +229,24 @@ class MatrixAdapter(MessagingAdapter):
         except Exception:                                # noqa: BLE001
             return {}
 
+    def _report(self, a: Account, up: bool, why: str = "") -> None:
+        """One account's state. The channel is up while every account syncs."""
+        a.up = up
+        if not up or all(x.up for x in self.accounts):
+            self.gw.channel_state(self.name, up, why and f"{a.user_id}: {why}")
+
+    async def _watched(self, a: Account, call):
+        """Await a homeserver call of the sync loop. nio repeats it without end while the homeserver is
+        down, hung or throttling, and no error says so: after SILENT_S the account counts as down."""
+        late = asyncio.get_running_loop().call_later(SILENT_S, self._report, a, False, f"no sync for {SILENT_S} s")
+        if not a.up:
+            late.cancel()                                # nothing to turn false, and a first sync may take minutes
+        try:
+            retval = await call
+        finally:
+            late.cancel()
+        return retval
+
     async def _run(self, a: Account) -> None:
         """Sync forever. The first sync after a start asks for full state (the library keeps no room
         state on disk) from the stored token, so its timeline holds only what is new. With no stored
@@ -234,22 +258,22 @@ class MatrixAdapter(MessagingAdapter):
         media_checked = False
         while True:
             try:
-                r = await c.sync(timeout=0 if first else 30000, full_state=first)
+                r = await self._watched(a, c.sync(timeout=0 if first else 30000, full_state=first))
                 if not isinstance(r, SyncResponse):
                     raise ConnectionError(getattr(r, "message", str(r)))
                 if c.should_upload_keys:
-                    await c.keys_upload()
+                    await self._watched(a, c.keys_upload())
                 if c.should_query_keys:
-                    await c.keys_query()
-                await c.send_to_device_messages()
+                    await self._watched(a, c.keys_query())
+                await self._watched(a, c.send_to_device_messages())
                 if not media_checked:                   # at start and after each reconnect
                     media_checked = True
                     await self._media_config(a)
                 if first:
                     first = False
                     await self._join_listed(a)
-                    a.ready.set()
-                    self.gw.channel_state(self.name, True)
+                a.ready.set()                           # also when a join above failed: sends wait for it
+                self._report(a, True)
                 await self._handle(a, r, deliver=not fresh)
                 fresh = False
                 await self._retry_undecrypted(a)
@@ -259,7 +283,7 @@ class MatrixAdapter(MessagingAdapter):
                 raise
             except Exception as e:                       # noqa: BLE001 -- keep syncing
                 log.warning("matrix %s: sync failed (%s); retrying in %.0f s", a.user_id, type(e).__name__, backoff)
-                self.gw.channel_state(self.name, False, f"{a.user_id}: {type(e).__name__}")
+                self._report(a, False, type(e).__name__)
                 media_checked = False
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 300)
@@ -347,7 +371,7 @@ class MatrixAdapter(MessagingAdapter):
 
     async def _invite(self, a: Account, rid: str, info) -> None:
         if self.gw.listed(self.name, {"room": rid}):
-            r = await a.client.join(rid)
+            r = await self._watched(a, a.client.join(rid))
             log.info("matrix %s: joined listed room %s (%s)", a.user_id, rid, type(r).__name__)
             return
         if not self.cfg.accept_direct_invites:
@@ -359,7 +383,7 @@ class MatrixAdapter(MessagingAdapter):
                 inviter, direct = src.get("sender"), bool((src.get("content") or {}).get("is_direct"))
         person = self.gw.identity.lookup(self.name, inviter) if inviter else None
         if direct and inviter and self.gw.allowed(self.name, inviter, person):
-            await a.client.join(rid)
+            await self._watched(a, a.client.join(rid))
             a.direct.setdefault(inviter, []).append(rid)
             log.info("matrix %s: joined direct chat from %s", a.user_id, inviter)
 
@@ -405,7 +429,7 @@ class MatrixAdapter(MessagingAdapter):
         if not getattr(ev, "room_id", None):
             ev.room_id = rid
         try:
-            await a.client.request_room_key(ev)
+            await self._watched(a, a.client.request_room_key(ev))
         except LocalProtocolError:
             pass                                         # already asked for this session
         except Exception as e:                           # noqa: BLE001 -- the hold still retries the backup
