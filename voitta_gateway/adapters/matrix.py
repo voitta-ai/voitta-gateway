@@ -152,6 +152,9 @@ class MatrixAdapter(MessagingAdapter):
         self.gw = gw
         logging.getLogger("nio").setLevel(max(logging.WARNING, log.getEffectiveLevel()))  # per-event chatter
         for a in self.accounts:
+            if a.up:                                     # an embedded gateway, stopped and started again
+                self._report(a, False, "started again")
+        for a in self.accounts:
             await self._login(a)
             a.task = asyncio.create_task(self._run(a), name=f"matrix-{_local(a.user_id)}")
 
