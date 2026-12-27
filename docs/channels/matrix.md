@@ -232,9 +232,9 @@ channel's openness cannot be read.
   with the reason in the log. A profile picture is reported as `failed` within about a minute.
 - **Channel status.** `up` in `/v1/channels` and `/v1/health` is true while every account syncs. It
   turns false at once when a sync fails with an error, and within 2 minutes when the homeserver is
-  down, hung or throttling; `channel.down` names the account that failed first. It turns true
-  again once every account has synced. After a long outage that can take about 5 minutes, the
-  longest wait between two tries.
+  down, hung or throttling, plus up to a minute for each attachment that it was reading just then.
+  `channel.down` names the account that failed first. It turns true again once every account has
+  synced. After a long outage that can take about 5 minutes, the longest wait between two tries.
 - **"could not decrypt"** in the log (a WARNING with the event id, room, sender, sender's device
   and megolm session): the device lacks that room key. The gateway then:
   1. asks for the key (`m.room_key_request` to the sender's devices and the account's own);

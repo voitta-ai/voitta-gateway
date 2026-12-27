@@ -239,8 +239,8 @@ class MatrixAdapter(MessagingAdapter):
         """Await a homeserver call of the sync loop. nio repeats it without end while the homeserver is
         down, hung or throttling, and no error says so: after SILENT_S the account counts as down."""
         late = asyncio.get_running_loop().call_later(SILENT_S, self._report, a, False, f"no sync for {SILENT_S} s")
-        if not a.ready.is_set():
-            late.cancel()                                # the first sync may take minutes, and nothing is up yet
+        if not a.up:
+            late.cancel()                                # nothing to turn false, and a first sync may take minutes
         try:
             retval = await call
         finally:
@@ -272,7 +272,7 @@ class MatrixAdapter(MessagingAdapter):
                 if first:
                     first = False
                     await self._join_listed(a)
-                    a.ready.set()
+                a.ready.set()                           # also when a join above failed: sends wait for it
                 self._report(a, True)
                 await self._handle(a, r, deliver=not fresh)
                 fresh = False
@@ -365,7 +365,7 @@ class MatrixAdapter(MessagingAdapter):
         for label, conv in self.gw.cfg.conversations.items():
             if conv.channel != self.name or conv.key in a.client.rooms:
                 continue
-            r = await self._watched(a, a.client.join(conv.key))
+            r = await a.client.join(conv.key)
             if isinstance(r, JoinResponse):
                 log.info("matrix %s: joined listed room %s", a.user_id, label)
 
