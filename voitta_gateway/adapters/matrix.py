@@ -231,6 +231,18 @@ class MatrixAdapter(MessagingAdapter):
         if not up or all(x.up for x in self.accounts):
             self.gw.channel_state(self.name, up, why and f"{a.user_id}: {why}")
 
+    async def _watched(self, a: Account, call):
+        """Await a homeserver call of the sync loop. nio repeats it without end while the homeserver is
+        down, hung or throttling, and no error says so: after SILENT_S the account counts as down."""
+        late = asyncio.get_running_loop().call_later(SILENT_S, self._report, a, False, f"no sync for {SILENT_S} s")
+        if not a.ready.is_set():
+            late.cancel()                                # the first sync may take minutes, and nothing is up yet
+        try:
+            retval = await call
+        finally:
+            late.cancel()
+        return retval
+
     async def _run(self, a: Account) -> None:
         """Sync forever. The first sync after a start asks for full state (the library keeps no room
         state on disk) from the stored token, so its timeline holds only what is new. With no stored
@@ -241,19 +253,15 @@ class MatrixAdapter(MessagingAdapter):
         first, fresh, backoff = True, c.next_batch is None, 2.0
         media_checked = False
         while True:
-            # nio repeats a call without end while the homeserver is down, hung or throttling: no error gets here
-            late = asyncio.get_running_loop().call_later(SILENT_S, self._report, a, False, f"no sync for {SILENT_S} s")
-            if first:
-                late.cancel()                            # it may take minutes, and the channel is not up yet
             try:
-                r = await c.sync(timeout=0 if first else 30000, full_state=first)
+                r = await self._watched(a, c.sync(timeout=0 if first else 30000, full_state=first))
                 if not isinstance(r, SyncResponse):
                     raise ConnectionError(getattr(r, "message", str(r)))
                 if c.should_upload_keys:
-                    await c.keys_upload()
+                    await self._watched(a, c.keys_upload())
                 if c.should_query_keys:
-                    await c.keys_query()
-                await c.send_to_device_messages()
+                    await self._watched(a, c.keys_query())
+                await self._watched(a, c.send_to_device_messages())
                 if not media_checked:                   # at start and after each reconnect
                     media_checked = True
                     await self._media_config(a)
@@ -261,7 +269,6 @@ class MatrixAdapter(MessagingAdapter):
                     first = False
                     await self._join_listed(a)
                     a.ready.set()
-                late.cancel()                            # handling the events may take longer
                 self._report(a, True)
                 await self._handle(a, r, deliver=not fresh)
                 fresh = False
@@ -276,8 +283,6 @@ class MatrixAdapter(MessagingAdapter):
                 media_checked = False
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 300)
-            finally:
-                late.cancel()
 
     async def _media_config(self, a: Account) -> None:
         """The homeserver's upload limit (m.upload.size, from /media/config), reported as
@@ -362,7 +367,7 @@ class MatrixAdapter(MessagingAdapter):
 
     async def _invite(self, a: Account, rid: str, info) -> None:
         if self.gw.listed(self.name, {"room": rid}):
-            r = await a.client.join(rid)
+            r = await self._watched(a, a.client.join(rid))
             log.info("matrix %s: joined listed room %s (%s)", a.user_id, rid, type(r).__name__)
             return
         if not self.cfg.accept_direct_invites:
@@ -374,7 +379,7 @@ class MatrixAdapter(MessagingAdapter):
                 inviter, direct = src.get("sender"), bool((src.get("content") or {}).get("is_direct"))
         person = self.gw.identity.lookup(self.name, inviter) if inviter else None
         if direct and inviter and self.gw.allowed(self.name, inviter, person):
-            await a.client.join(rid)
+            await self._watched(a, a.client.join(rid))
             a.direct.setdefault(inviter, []).append(rid)
             log.info("matrix %s: joined direct chat from %s", a.user_id, inviter)
 
@@ -420,7 +425,7 @@ class MatrixAdapter(MessagingAdapter):
         if not getattr(ev, "room_id", None):
             ev.room_id = rid
         try:
-            await a.client.request_room_key(ev)
+            await self._watched(a, a.client.request_room_key(ev))
         except LocalProtocolError:
             pass                                         # already asked for this session
         except Exception as e:                           # noqa: BLE001 -- the hold still retries the backup
