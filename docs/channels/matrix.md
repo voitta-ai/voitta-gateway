@@ -231,7 +231,7 @@ channel's openness cannot be read.
   the homeserver is back. History, typing and members answer 503 `unavailable` after 8 seconds,
   with the reason in the log. A profile picture is reported as `failed` within about a minute.
 - **Channel status.** `up` in `/v1/channels` and `/v1/health` is true while every account syncs. It
-  turns false at once when a sync fails with an error, and after 90 seconds when the homeserver is
+  turns false at once when a sync fails with an error, and within 2 minutes when the homeserver is
   down, hung or throttling; `channel.down` names the account that failed first. It turns true
   again once every account has synced. After a long outage that can take about 5 minutes, the
   longest wait between two tries.

@@ -66,7 +66,8 @@ BACKUP_RETRY_S = 600
 ANSWER_S = 8                                            # an API request waits this long: callers often stop at 10
 UPLOAD_S = 60                                           # the same for a profile picture's upload, up to 5 MB
 REFUSALS = {"M_FORBIDDEN", "M_UNKNOWN_TOKEN", "M_TOO_LARGE", "M_BAD_JSON", "M_NOT_JSON"}    # a retry cannot help
-SILENT_S = 90                                           # no sync for this long: down. One lost poll (45 s) is no outage
+# No sync for this long: down. A blip of 50 s can take 111: a poll of 30, nio's next try at 51, a poll of 30
+SILENT_S = 115
 SEEN = 5000
 
 
