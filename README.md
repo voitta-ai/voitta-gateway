@@ -1,6 +1,6 @@
 # voitta-gateway
 
-One API in front of Signal, Slack, Matrix and the phone network for Voitta agents.
+One API in front of Signal, Slack, Matrix and the phone network for agents.
 Design, status and POC results: [docs/out/voitta-gateway.docx](docs/out/voitta-gateway.docx).
 Formal API: [spec/](spec/) (OpenAPI 3.1 for the REST APIs, AsyncAPI 3.1 for events and media).
 
