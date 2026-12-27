@@ -227,6 +227,9 @@ channel's openness cannot be read.
   `full_state` the first sync returns every joined room's state and, in its timeline, only what
   arrived since the token. On the very first start ever (no token) the room's recent past is
   skipped rather than delivered.
+- **Homeserver down, hung or throttling.** Outbound messages wait in the outbox and go out when
+  the homeserver is back. History, typing and members answer 503 `unavailable` after 8 seconds,
+  with the reason in the log. A profile picture is reported as `failed` within about a minute.
 - **"could not decrypt"** in the log (a WARNING with the event id, room, sender, sender's device
   and megolm session): the device lacks that room key. The gateway then:
   1. asks for the key (`m.room_key_request` to the sender's devices and the account's own);

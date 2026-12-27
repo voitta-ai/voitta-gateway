@@ -13,11 +13,13 @@ import logging
 import mimetypes
 import re
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 
+from . import scrub
 from .adapters.base import CallAdapter, Inbound, MessagingAdapter, NotMember, PermanentError, Unsupported
 from .config import ADDRESSED, GROUP_KEY, MESSAGING, Config, is_account
 from .context import UnaddressedBuffer
@@ -430,6 +432,7 @@ class Gateway:
         except NotMember as exc:
             raise ApiError(409, "not_member", str(exc))
         except Exception as exc:                  # signal-cli down, slow or refusing: retry later
+            self._log_failed(f"reading group {label}", exc)
             raise ApiError(503, "unavailable", type(exc).__name__)
         out = []
         for mem in info["members"]:
@@ -1024,6 +1027,29 @@ class Gateway:
                 if not isinstance(p.get("blocks"), list) or not p["blocks"]:
                     raise ApiError(422, "bad_blocks", "a blocks part needs a non-empty blocks list")
 
+    @staticmethod
+    def _log_failed(what: str, e: Exception) -> None:
+        """Why a platform call failed: a 503 tells the caller only the class. An error that is
+        neither a refusal nor an outage (OSError: connection errors, timeouts) may be a bug, so it
+        comes with its traceback."""
+        known = isinstance(e, (PermanentError, OSError))
+        why = f"{type(e).__name__}: {e}" if known else "".join(traceback.format_exception(e))
+        log.warning("%s failed: %s", what, scrub.ids(why))
+
+    def _platform_error(self, what: str, e: Exception) -> ApiError:
+        """A history or typing call that failed, logged, as the API's answer."""
+        if isinstance(e, Unsupported):                            # the channel cannot do it: nothing failed
+            retval = ApiError(422, "unsupported", str(e))
+        else:
+            self._log_failed(what, e)
+            if isinstance(e, NotMember):
+                retval = ApiError(409, "not_member", str(e))
+            elif isinstance(e, PermanentError):
+                retval = ApiError(403, "forbidden", str(e))
+            else:
+                retval = ApiError(503, "unavailable", type(e).__name__)
+        return retval
+
     async def history(self, cid: str, thread: str | None, limit: int, consumer: str | None = None,
                       unaddressed: bool = False, before: str | None = None,
                       since: str | None = None) -> list[dict]:
@@ -1046,16 +1072,8 @@ class Gateway:
         try:
             items = await adapter.history(json.loads(row["platform_key"]), thread_pid, limit,
                                           **({"consumer": consumer} if adapter.per_consumer else {}))
-        except Unsupported as e:
-            raise ApiError(422, "unsupported", str(e))
-        except NotMember as e:
-            raise ApiError(409, "not_member", str(e))
-        except PermanentError as e:
-            raise ApiError(403, "forbidden", str(e))
-        except ConnectionError as e:
-            raise ApiError(503, "unavailable", type(e).__name__)
         except Exception as e:
-            raise ApiError(503, "unavailable", type(e).__name__)
+            raise self._platform_error(f"{row['channel']} history of {cid}", e)
         for it in items:
             known = self.store.message_by_platform(cid, it["platform_id"])
             it["message_id"] = known["id"] if known else None
@@ -1276,6 +1294,7 @@ class Gateway:
             raise ApiError(409, "not_member", str(e))
         except Exception as e:
             self._forget_openness(label)
+            self._log_failed(f"reading group {label}", e)
             raise ApiError(503, "unavailable", type(e).__name__)
         if info["open"]:
             raise ApiError(409, "group_open", "refused, the group is not closed: " + "; ".join(info["open"]))
@@ -1428,16 +1447,8 @@ class Gateway:
         try:
             await adapter.typing(json.loads(row["platform_key"]), on,
                                  **({"consumer": consumer} if adapter.per_consumer else {}))
-        except Unsupported as e:
-            raise ApiError(422, "unsupported", str(e))
-        except NotMember as e:
-            raise ApiError(409, "not_member", str(e))
-        except PermanentError as e:
-            raise ApiError(403, "forbidden", str(e))
-        except ConnectionError as e:
-            raise ApiError(503, "unavailable", type(e).__name__)
         except Exception as e:
-            raise ApiError(503, "unavailable", type(e).__name__)
+            raise self._platform_error(f"{row['channel']} typing in {cid}", e)
 
     AVATAR_MAX = 5 * 1024 * 1024
     AVATAR_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg"}
