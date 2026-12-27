@@ -88,7 +88,8 @@ def _error(r) -> Exception:
 async def _answer_within(seconds: float):
     """Around a homeserver call that an API request or the openness loop waits for. nio repeats a
     call without end while the homeserver is down, hung or throttling. The outbox needs that: it
-    holds a send until the homeserver is back. A request needs an answer."""
+    holds a send until the homeserver is back. A request needs an answer. Never around the creation
+    of a room: the homeserver may finish it after the cut, and the next try creates a second one."""
     try:
         async with asyncio.timeout(seconds):
             yield
@@ -688,9 +689,9 @@ class MatrixAdapter(MessagingAdapter):
                 return a
         raise PermanentError("no Matrix account is in that room")
 
-    async def _room(self, a: Account, key: dict) -> str:
+    async def _room(self, a: Account, key: dict, create: bool = True) -> str | None:
         """The room for a key as account `a` sees it: a listed room, or its direct chat with a person
-        (created, encrypted, when there is none)."""
+        (when there is none: created, encrypted, or None without `create`)."""
         await a.ready.wait()                             # rooms are known after the first sync
         if "room" in key:
             if a.client.rooms and key["room"] not in a.client.rooms:
@@ -707,6 +708,8 @@ class MatrixAdapter(MessagingAdapter):
         for rid in a.client.rooms:
             if one_to_one(rid):
                 return rid
+        if not create:
+            return None
         from nio import RoomCreateResponse, RoomPreset
         r = await a.client.room_create(is_direct=True, invite=[user], preset=RoomPreset.trusted_private_chat,
                                        initial_state=[{"type": "m.room.encryption", "state_key": "",
@@ -853,7 +856,9 @@ class MatrixAdapter(MessagingAdapter):
         from nio import RoomTypingResponse
         a = self._as(consumer, key.get("room"))
         async with _answer_within(ANSWER_S):
-            rid = await self._room(a, key)
+            rid = await self._room(a, key, create=False)
+            if rid is None:
+                return                                   # no chat with that person yet: nobody would see it
             r = await a.client.room_typing(rid, typing_state=on, timeout=30000)
         if not isinstance(r, RoomTypingResponse):
             raise _error(r)
@@ -866,7 +871,9 @@ class MatrixAdapter(MessagingAdapter):
         limit = max(1, min(int(limit), 200))
         want = limit if not thread_platform_id else 300
         async with _answer_within(ANSWER_S):
-            rid = await self._room(a, key)
+            rid = await self._room(a, key, create=False)
+            if rid is None:
+                return []
             r = await a.client.room_messages(rid, start=None, limit=want)
         if not isinstance(r, RoomMessagesResponse):
             raise _error(r)

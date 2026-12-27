@@ -140,7 +140,7 @@ room version 12 on, have no `:server` part: never split one on `:`.
   `m.direct`) is a direct conversation, keyed by the other person as on Signal. Direct-chat
   invites are ignored unless `accept_direct_invites: true`, and then accepted only from senders
   the policy lets through. An agent that sends to a person with no direct chat yet opens one
-  (encrypted, invite-only) and records it in `m.direct`.
+  (encrypted, invite-only) and records it in `m.direct`. Typing and history open none.
 - **Several accounts in one room** make one conversation. Each account syncs; an event is handled
   once, by event id. A message goes to the consumer whose account it mentions (pill or
   `m.mentions`), or whose account sent the message it replies to; else to the conversation's
