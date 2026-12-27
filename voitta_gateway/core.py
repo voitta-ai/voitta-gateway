@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from .adapters.base import CallAdapter, Inbound, MessagingAdapter, NotMember, Unsupported
+from .adapters.base import CallAdapter, Inbound, MessagingAdapter, NotMember, PermanentError, Unsupported
 from .config import ADDRESSED, GROUP_KEY, MESSAGING, Config, is_account
 from .context import UnaddressedBuffer
 from .events import EventLog, matches, ms_to_iso
@@ -1048,6 +1048,14 @@ class Gateway:
                                           **({"consumer": consumer} if adapter.per_consumer else {}))
         except Unsupported as e:
             raise ApiError(422, "unsupported", str(e))
+        except NotMember as e:
+            raise ApiError(409, "not_member", str(e))
+        except PermanentError as e:
+            raise ApiError(403, "forbidden", str(e))
+        except ConnectionError as e:
+            raise ApiError(503, "unavailable", type(e).__name__)
+        except Exception as e:
+            raise ApiError(503, "unavailable", type(e).__name__)
         for it in items:
             known = self.store.message_by_platform(cid, it["platform_id"])
             it["message_id"] = known["id"] if known else None
@@ -1422,6 +1430,14 @@ class Gateway:
                                  **({"consumer": consumer} if adapter.per_consumer else {}))
         except Unsupported as e:
             raise ApiError(422, "unsupported", str(e))
+        except NotMember as e:
+            raise ApiError(409, "not_member", str(e))
+        except PermanentError as e:
+            raise ApiError(403, "forbidden", str(e))
+        except ConnectionError as e:
+            raise ApiError(503, "unavailable", type(e).__name__)
+        except Exception as e:
+            raise ApiError(503, "unavailable", type(e).__name__)
 
     AVATAR_MAX = 5 * 1024 * 1024
     AVATAR_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg"}

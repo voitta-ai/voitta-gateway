@@ -398,6 +398,9 @@ paths:
   /v1/conversations/{conversation_id}/typing:
     post:
       operationId: setTyping
+      description: |
+        A platform refusal is an Error: 422 `unsupported`, 409 `not_member`, 403 `forbidden`,
+        or 503 `unavailable` (retry).
       x-scope: messages:send
       parameters: [{name: conversation_id, in: path, required: true, schema: {type: string}}]
       requestBody:
@@ -424,6 +427,8 @@ paths:
         From a platform API (Slack) it includes messages the gateway never delivered as events
         (other people talking without a mention, the agent's own posts): this is context, not a
         second event stream.
+        A platform refusal is an Error: 422 `unsupported`, 409 `not_member`, 403 `forbidden`,
+        or 503 `unavailable` (retry).
       x-scope: events:read
       parameters:
         - {name: conversation_id, in: path, required: true, schema: {type: string}}
@@ -999,7 +1004,7 @@ components:
             code:
               type: string
               description: |
-                bad_request, bad_json, unauthorized, forbidden, unknown_channel, unknown_person,
+                bad_request, bad_json, unauthorized, forbidden (403: token lacks the scope, or the platform refused history or typing), unknown_channel, unknown_person,
                 unknown_conversation, unknown_message, unknown_call, unknown_held, unknown_route,
                 unknown_attachment, bad_target, bad_reply_to, bad_digits, bad_emoji, empty,
                 no_route, no_voice, opted_out, unsupported, not_ours, not_sent_yet, bad_state,
@@ -1007,7 +1012,7 @@ components:
                 forbidden_conversation, not_listed, not_yours (403: outside the consumer's conversations),
                 too_long, bad_text, bad_styles, bad_mentions, bad_parts, bad_wait (422), deleted (409),
                 send_failed (502, with wait_s), key_reused (409: an idempotency_key from another kind of request), message_gone (409: the key's message no longer exists),
-                not_member (409: the account is not in that group), unavailable (503: group state could not be read; retry)
+                not_member (409: the account is not in that group), unavailable (503: group state, history, or typing could not be completed; retry)
             message: {type: string}
 
     ChannelName: {type: string, enum: [signal, slack, matrix, phone]}
