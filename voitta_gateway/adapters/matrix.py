@@ -66,6 +66,7 @@ BACKUP_RETRY_S = 600
 ANSWER_S = 8                                            # an API request waits this long: callers often stop at 10
 UPLOAD_S = 60                                           # the same for a profile picture's upload, up to 5 MB
 REFUSALS = {"M_FORBIDDEN", "M_UNKNOWN_TOKEN", "M_TOO_LARGE", "M_BAD_JSON", "M_NOT_JSON"}    # a retry cannot help
+SILENT_S = 90                                           # no sync for this long: down. One lost poll (45 s) is no outage
 SEEN = 5000
 
 
@@ -110,6 +111,7 @@ class Account:
     direct: dict = field(default_factory=dict)      # m.direct: user id -> [room ids]
     task: asyncio.Task | None = None
     ready: asyncio.Event = field(default_factory=asyncio.Event)
+    up: bool = False                                # it syncs now, see _report
     upload_mb: float | None = None                  # the homeserver's m.upload.size, in MB
     undecrypted: OrderedDict = field(default_factory=OrderedDict)   # event id -> (room id, MegolmEvent, first seen)
     backup_tried: float = 0.0
@@ -223,6 +225,12 @@ class MatrixAdapter(MessagingAdapter):
         except Exception:                                # noqa: BLE001
             return {}
 
+    def _report(self, a: Account, up: bool, why: str = "") -> None:
+        """One account's state. The channel is up while every account syncs."""
+        a.up = up
+        if not up or all(x.up for x in self.accounts):
+            self.gw.channel_state(self.name, up, why and f"{a.user_id}: {why}")
+
     async def _run(self, a: Account) -> None:
         """Sync forever. The first sync after a start asks for full state (the library keeps no room
         state on disk) from the stored token, so its timeline holds only what is new. With no stored
@@ -233,6 +241,10 @@ class MatrixAdapter(MessagingAdapter):
         first, fresh, backoff = True, c.next_batch is None, 2.0
         media_checked = False
         while True:
+            # nio repeats a call without end while the homeserver is down, hung or throttling: no error gets here
+            late = asyncio.get_running_loop().call_later(SILENT_S, self._report, a, False, f"no sync for {SILENT_S} s")
+            if first:
+                late.cancel()                            # it may take minutes, and the channel is not up yet
             try:
                 r = await c.sync(timeout=0 if first else 30000, full_state=first)
                 if not isinstance(r, SyncResponse):
@@ -249,7 +261,8 @@ class MatrixAdapter(MessagingAdapter):
                     first = False
                     await self._join_listed(a)
                     a.ready.set()
-                    self.gw.channel_state(self.name, True)
+                late.cancel()                            # handling the events may take longer
+                self._report(a, True)
                 await self._handle(a, r, deliver=not fresh)
                 fresh = False
                 await self._retry_undecrypted(a)
@@ -259,10 +272,12 @@ class MatrixAdapter(MessagingAdapter):
                 raise
             except Exception as e:                       # noqa: BLE001 -- keep syncing
                 log.warning("matrix %s: sync failed (%s); retrying in %.0f s", a.user_id, type(e).__name__, backoff)
-                self.gw.channel_state(self.name, False, f"{a.user_id}: {type(e).__name__}")
+                self._report(a, False, type(e).__name__)
                 media_checked = False
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 300)
+            finally:
+                late.cancel()
 
     async def _media_config(self, a: Account) -> None:
         """The homeserver's upload limit (m.upload.size, from /media/config), reported as
