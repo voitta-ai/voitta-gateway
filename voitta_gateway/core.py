@@ -563,13 +563,26 @@ class Gateway:
                 "SELECT * FROM messages WHERE conversation_id=? AND direction='out' AND consumer IS NOT NULL"
                 " AND thread_platform_id=? ORDER BY created DESC", cid, m.thread_platform)
                 if self._agent(r["consumer"])), target)
+        # A vote on a poll is for the consumer that sent the poll, as a reaction is for the
+        # post's: it mentions nobody, so a group would otherwise hold it as unaddressed.
+        poll = None
+        for p in m.parts:
+            if p.get("type") == "poll_vote" and p.get("poll"):
+                row = self.store.message_by_platform(cid, p["poll"])
+                if row is not None and row["direction"] == "out" and row["consumer"]:
+                    p["poll_message_id"] = row["id"]
+                    poll = row
+        if poll is not None:
+            target = poll
         data = {
             "message_id": mid, "conversation_id": cid, "channel": m.channel,
             "conversation_kind": m.kind, "sender": m.sender, "person_id": person,
             "parts": m.parts, "reply_to": self._resolve_reply(cid, m.reply_to_platform),
             "thread": m.thread_platform, "addressed": m.addressed,
-            **self.addressing(m.channel, m.conversation_key, m.kind, text, target),
+            **self.addressing(m.channel, m.conversation_key, m.kind, text, target, about=poll is not None),
         }
+        if poll is not None and data.get("addressed_to"):
+            m.addressed = data["addressed"] = True
         if m.extra:
             data.update(m.extra)
         if m.addressee and self._agent(m.addressee):
