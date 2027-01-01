@@ -99,6 +99,26 @@ async def _answer_within(seconds: float):
         raise ConnectionError(f"matrix: the homeserver did not answer in {seconds:g} s")
 
 
+# Polls (MSC3381), under the unstable names Element sends and reads; a vote in the stable
+# form (Matrix 1.7) is read too. An option's id is its index, so a vote maps straight back.
+POLL_START = "org.matrix.msc3381.poll.start"
+POLL_RESPONSE = "org.matrix.msc3381.poll.response"
+POLL_END = "org.matrix.msc3381.poll.end"
+POLL_RESPONSES = (POLL_RESPONSE, "m.poll.response")
+
+
+def _poll_content(poll: dict) -> dict:
+    """A poll's event content, with a numbered list as the text for clients without polls."""
+    question, options = poll["question"], list(poll["options"])
+    fallback = question + "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
+    retval = {POLL_START: {"question": {"org.matrix.msc1767.text": question},
+                           "kind": "org.matrix.msc3381.poll.disclosed",
+                           "max_selections": len(options) if poll.get("multiple", True) else 1,
+                           "answers": [{"id": str(n), "org.matrix.msc1767.text": o} for n, o in enumerate(options)]},
+              "org.matrix.msc1767.text": fallback, "body": fallback}
+    return retval
+
+
 @dataclass
 class Account:
     cfg: MatrixAccount
@@ -132,6 +152,7 @@ class MatrixAdapter(MessagingAdapter):
         self.capabilities = {"text": True, "attachments": True, "reactions": True, "edit": True,
                              "delete": True, "typing": True, "threads": True, "receipts": [],
                              "markdown": False, "styles": True, "mentions": True, "history": True,
+                             "polls": True,
                              "max_text_bytes": cfg.max_text_bytes, "max_attachment_mb": DEFAULT_UPLOAD_MB}
         self.accounts: list[Account] = []
         for a in cfg.accounts:
@@ -530,9 +551,22 @@ class MatrixAdapter(MessagingAdapter):
             elif target:
                 self.gw.inbound_delete(self.name, key, kind, sender, target, ts)
             return
+        sender_d = {"id": sender, "kind": "human", "number": None, "name": self._name(a, rid, sender)}
+        if etype in POLL_RESPONSES and rel.get("rel_type") == "m.reference" and rel.get("event_id"):
+            # A vote: this gateway's polls give each option its index as its id
+            body = content.get(POLL_RESPONSE) or {}
+            picked = body.get("answers") if isinstance(body, dict) else None
+            if picked is None:                           # the stable form (Matrix 1.7)
+                picked = content.get("m.selections")
+            options = [int(x) for x in picked or [] if isinstance(x, str) and x.isdigit()]
+            await self.gw.inbound_message(Inbound(
+                channel=self.name, conversation_key=key, kind=kind, sender=sender_d, platform_id=eid,
+                time_ms=ts, parts=[{"type": "poll_vote", "poll": rel["event_id"], "options": options,
+                                    "vote_count": None}],
+                addressed=kind == "direct"))
+            return
         if etype != "m.room.message":
             return
-        sender_d = {"id": sender, "kind": "human", "number": None, "name": self._name(a, rid, sender)}
         if rel.get("rel_type") == "m.replace":
             new = content.get("m.new_content") or {}
             text, styles, mentions = read(new)
@@ -806,6 +840,10 @@ class MatrixAdapter(MessagingAdapter):
     async def send(self, key, parts, reply_to, consumer=None):
         a = self._as(consumer, key.get("room"))
         rid = await self._room(a, key)
+        if poll := next((p for p in parts if p.get("type") == "poll"), None):
+            eid = await self._send(a, rid, POLL_START, _poll_content(poll))
+            await self._feed_backup(a)
+            return eid, None
         eid, thread = None, None
         content = self._content(a, rid, parts)
         if content:
@@ -838,6 +876,20 @@ class MatrixAdapter(MessagingAdapter):
             eid = eid or fid
         await self._feed_backup(a)
         return eid, thread
+
+    async def act(self, key: dict, op: str, payload: dict) -> None:
+        """Voting on a poll and ending one (MSC3381, as Element sends them)."""
+        a = self._as(payload.get("consumer"), key.get("room"))
+        rid = await self._room(a, key)
+        ref = {"rel_type": "m.reference", "event_id": payload["target"]["platform_id"]}
+        if op == "poll_vote":
+            await self._send(a, rid, POLL_RESPONSE, {"m.relates_to": ref, POLL_RESPONSE: {
+                "answers": [str(i) for i in payload["options"]]}})
+        elif op == "poll_end":
+            await self._send(a, rid, POLL_END, {"m.relates_to": ref, POLL_END: {},
+                                                 "org.matrix.msc1767.text": "The poll has ended."})
+        else:
+            raise PermanentError(f"{op} is not supported on Matrix")
 
     async def edit(self, key, platform_id, parts, consumer=None):
         a = self._as(consumer, key.get("room"), platform_id)
