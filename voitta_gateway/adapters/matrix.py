@@ -558,7 +558,11 @@ class MatrixAdapter(MessagingAdapter):
             picked = body.get("answers") if isinstance(body, dict) else None
             if picked is None:                           # the stable form (Matrix 1.7)
                 picked = content.get("m.selections")
-            options = [int(x) for x in picked or [] if isinstance(x, str) and x.isdigit()]
+            if not isinstance(picked, list):
+                return                                   # malformed: no vote at all, not an empty one
+            # Only ids as this gateway issues them ("0", "1", ...); core keeps those within the poll's
+            # options, and only on a poll this gateway sent
+            options = [int(x) for x in picked if isinstance(x, str) and x.isdigit() and str(int(x)) == x]
             await self.gw.inbound_message(Inbound(
                 channel=self.name, conversation_key=key, kind=kind, sender=sender_d, platform_id=eid,
                 time_ms=ts, parts=[{"type": "poll_vote", "poll": rel["event_id"], "options": options,
