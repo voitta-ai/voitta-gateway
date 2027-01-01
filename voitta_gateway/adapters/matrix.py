@@ -562,7 +562,10 @@ class MatrixAdapter(MessagingAdapter):
                 return                                   # malformed: no vote at all, not an empty one
             # Only ids as this gateway issues them ("0", "1", ...); core keeps those within the poll's
             # options, and only on a poll this gateway sent
-            options = [int(x) for x in picked if isinstance(x, str) and x.isdigit() and str(int(x)) == x]
+            options = [int(x) for x in picked if isinstance(x, str) and x.isascii() and x.isdigit()
+                       and str(int(x)) == x]
+            if picked and not options:
+                return                                   # ids this gateway never issued: not a withdrawal
             await self.gw.inbound_message(Inbound(
                 channel=self.name, conversation_key=key, kind=kind, sender=sender_d, platform_id=eid,
                 time_ms=ts, parts=[{"type": "poll_vote", "poll": rel["event_id"], "options": options,
