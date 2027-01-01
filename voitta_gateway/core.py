@@ -565,12 +565,17 @@ class Gateway:
                 if self._agent(r["consumer"])), target)
         # A vote on a poll is for the consumer that sent the poll, as a reaction is for the
         # post's: it mentions nobody, so a group would otherwise hold it as unaddressed.
+        # Only a poll this gateway sent counts, and only the options it has.
         poll = None
         for p in m.parts:
             if p.get("type") == "poll_vote" and p.get("poll"):
                 row = self.store.message_by_platform(cid, p["poll"])
-                if row is not None and row["direction"] == "out" and row["consumer"]:
+                sent = json.loads(row["parts"]) if row is not None and row["parts"] else []
+                made = next((q for q in sent if q.get("type") == "poll"), None)
+                if made is not None and row["direction"] == "out" and row["consumer"]:
                     p["poll_message_id"] = row["id"]
+                    p["options"] = [i for i in p.get("options") or []
+                                    if isinstance(i, int) and 0 <= i < len(made.get("options") or [])]
                     poll = row
         if poll is not None:
             target = poll
@@ -582,8 +587,9 @@ class Gateway:
             **self.addressing(m.channel, m.conversation_key, m.kind, text, target, about=poll is not None),
         }
         if poll is not None and data.get("addressed_to") != "":
-            # Unrestricted serving (no conversation map) says every consumer; the vote is still the poll's
-            data["addressed_to"] = data.get("addressed_to") or poll["consumer"]
+            # The poll's sender, whatever the map's default is: an admin consumer may send where
+            # another serves, and unrestricted serving (null) says every consumer
+            data["addressed_to"] = poll["consumer"]
             m.addressed = data["addressed"] = True
         if m.extra:
             data.update(m.extra)
@@ -1269,7 +1275,8 @@ class Gateway:
         parts = self._labelled(consumer, parts)
         self._check_text(adapter, parts)
         mid = self.store.add_message(cid, "out", None, "queued", consumer=consumer)
-        if not adapter.capabilities.get("history"):
+        # A poll is kept on any channel: a vote on it is matched against its options
+        if not adapter.capabilities.get("history") or any(p.get("type") == "poll" for p in parts):
             self.store.set_message(mid, parts=json.dumps(parts), time=ms_to_iso(time.time() * 1000))
         self.outbox.enqueue(mid, channel, cid, "send", {"key": key, "parts": parts, "reply_to": reply})
         self.events.append("message.status", self.source(channel),
