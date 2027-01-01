@@ -105,6 +105,7 @@ POLL_START = "org.matrix.msc3381.poll.start"
 POLL_RESPONSE = "org.matrix.msc3381.poll.response"
 POLL_END = "org.matrix.msc3381.poll.end"
 POLL_RESPONSES = (POLL_RESPONSE, "m.poll.response")
+_POLL_IDS = {str(n): n for n in range(10)}               # the ids a poll of at most 10 options gets
 
 
 def _poll_content(poll: dict) -> dict:
@@ -562,8 +563,7 @@ class MatrixAdapter(MessagingAdapter):
                 return                                   # malformed: no vote at all, not an empty one
             # Only ids as this gateway issues them ("0", "1", ...); core keeps those within the poll's
             # options, and only on a poll this gateway sent
-            options = [int(x) for x in picked if isinstance(x, str) and x.isascii() and x.isdigit()
-                       and str(int(x)) == x]
+            options = [_POLL_IDS[x] for x in picked if isinstance(x, str) and x in _POLL_IDS]
             if picked and not options:
                 return                                   # ids this gateway never issued: not a withdrawal
             await self.gw.inbound_message(Inbound(
