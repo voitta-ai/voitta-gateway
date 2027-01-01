@@ -849,7 +849,9 @@ class MatrixAdapter(MessagingAdapter):
         rid = await self._room(a, key)
         if poll := next((p for p in parts if p.get("type") == "poll"), None):
             eid = await self._send(a, rid, POLL_START, _poll_content(poll))
-            await self._feed_backup(a)
+            # The id goes back to be stored at once: a vote may come before a key backup ends,
+            # and it is matched to this poll only once its id is stored
+            asyncio.get_running_loop().create_task(self._feed_backup(a))
             return eid, None
         eid, thread = None, None
         content = self._content(a, rid, parts)
