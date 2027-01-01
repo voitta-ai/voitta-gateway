@@ -600,8 +600,9 @@ class Gateway:
             serving = self.serving(m.channel, m.conversation_key, m.kind)
             if serving is None or m.addressee in serving:
                 data["addressed_to"] = m.addressee
-        if self.allowed(m.channel, m.sender["id"], person, m.conversation_key, m.kind):
-            # "@account /help" and "/help @account" count; a mention of anyone else does not
+        if poll is None and self.allowed(m.channel, m.sender["id"], person, m.conversation_key, m.kind):
+            # "@account /help" and "/help @account" count; a mention of anyone else does not.
+            # Not with a vote on our poll in it: the vote is its poll's sender's, whatever it says
             reply, route = self._help(m.channel, m.conversation_key, m.kind, self._without_self(m))
             if reply is not None:                                 # the gateway answers; no agent gets it
                 try:
