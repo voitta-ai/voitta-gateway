@@ -574,8 +574,10 @@ class Gateway:
                 made = next((q for q in sent if q.get("type") == "poll"), None)
                 if made is not None and row["direction"] == "out" and row["consumer"]:
                     p["poll_message_id"] = row["id"]
-                    p["options"] = [i for i in p.get("options") or []
-                                    if isinstance(i, int) and 0 <= i < len(made.get("options") or [])]
+                    given = p.get("options") or []
+                    p["options"] = [i for i in given if isinstance(i, int) and 0 <= i < len(made.get("options") or [])]
+                    if given and not p["options"]:
+                        return None                       # no option of this poll: not a withdrawal
                     poll = row
         if poll is not None:
             target = poll
