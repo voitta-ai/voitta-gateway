@@ -581,7 +581,9 @@ class Gateway:
             "thread": m.thread_platform, "addressed": m.addressed,
             **self.addressing(m.channel, m.conversation_key, m.kind, text, target, about=poll is not None),
         }
-        if poll is not None and data.get("addressed_to"):
+        if poll is not None and data.get("addressed_to") != "":
+            # Unrestricted serving (no conversation map) says every consumer; the vote is still the poll's
+            data["addressed_to"] = data.get("addressed_to") or poll["consumer"]
             m.addressed = data["addressed"] = True
         if m.extra:
             data.update(m.extra)
@@ -648,8 +650,8 @@ class Gateway:
 
     def _remember_addressed(self, cid: str, m: Inbound, mid: str, route: str | None) -> None:
         window = self._file_followup_s(m.channel)
-        if not window:
-            return
+        if not window or any(p.get("type") == "poll_vote" for p in m.parts):
+            return                                          # a vote is no message a photo can continue
         now = time.time()
         for k in [k for k, v in self._last_addressed.items() if v[3] < now - window - 60]:
             del self._last_addressed[k]                     # past the window, with room for late delivery
