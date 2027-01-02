@@ -423,6 +423,12 @@ class MatrixAdapter(MessagingAdapter):
             return {"user": peer}, "direct", peer
         return {"room": rid}, "group", None
 
+    def _our_poll(self, key: dict, kind: str, event_id: str) -> bool:
+        """Whether an event is a poll this gateway sent into that conversation."""
+        row = self.gw.store.message_by_platform(self.gw.conv_id(self.name, key, kind), event_id)
+        return (row is not None and row["direction"] == "out"
+                and any(p.get("type") == "poll" for p in json.loads(row["parts"] or "[]")))
+
     async def _decrypt(self, a: Account, rid: str, ev):
         """An event the sync could not decrypt: try the key backup for it once."""
         from nio import MegolmEvent
@@ -554,15 +560,17 @@ class MatrixAdapter(MessagingAdapter):
             return
         sender_d = {"id": sender, "kind": "human", "number": None, "name": self._name(a, rid, sender)}
         if etype in POLL_RESPONSES and rel.get("rel_type") == "m.reference" and rel.get("event_id"):
-            # A vote: this gateway's polls give each option its index as its id
+            # A vote: this gateway's polls give each option its index as its id. On anyone else's
+            # poll the ids mean nothing here, so it goes no further, in a direct chat either
+            if not self._our_poll(key, kind, rel["event_id"]):
+                return
             body = content.get(POLL_RESPONSE) or {}
             picked = body.get("answers") if isinstance(body, dict) else None
             if picked is None:                           # the stable form (Matrix 1.7)
                 picked = content.get("m.selections")
             if not isinstance(picked, list):
                 return                                   # malformed: no vote at all, not an empty one
-            # Only ids as this gateway issues them ("0", "1", ...); core keeps those within the poll's
-            # options, and only on a poll this gateway sent
+            # Only ids as this gateway issues them ("0", "1", ...); core keeps those within the poll's options
             options = [_POLL_IDS[x] for x in picked if isinstance(x, str) and x in _POLL_IDS]
             if picked and not options:
                 return                                   # ids this gateway never issued: not a withdrawal
@@ -888,9 +896,16 @@ class MatrixAdapter(MessagingAdapter):
 
     async def act(self, key: dict, op: str, payload: dict) -> None:
         """Voting on a poll and ending one (MSC3381, as Element sends them)."""
-        a = self._as(payload.get("consumer"), key.get("room"))
+        event_id = payload["target"]["platform_id"]
+        if op == "poll_end":
+            # Only the account that sent a poll can end it, whoever asks. `sent` forgets at a
+            # restart; the stored sender still says whose account it was
+            poll = self.gw.store.message(payload["message_id"])
+            a = self._as(poll["consumer"] if poll else payload.get("consumer"), key.get("room"), event_id)
+        else:
+            a = self._as(payload.get("consumer"), key.get("room"))
         rid = await self._room(a, key)
-        ref = {"rel_type": "m.reference", "event_id": payload["target"]["platform_id"]}
+        ref = {"rel_type": "m.reference", "event_id": event_id}
         if op == "poll_vote":
             await self._send(a, rid, POLL_RESPONSE, {"m.relates_to": ref, POLL_RESPONSE: {
                 "answers": [str(i) for i in payload["options"]]}})
