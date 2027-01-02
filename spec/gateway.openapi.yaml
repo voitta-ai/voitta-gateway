@@ -290,7 +290,7 @@ paths:
   /v1/messages/{message_id}/vote:
     post:
       operationId: votePoll
-      summary: "Vote on a poll (Signal): option indexes, 0-based; [] withdraws the vote"
+      summary: "Vote on a poll (Signal, Matrix): option indexes, 0-based; [] withdraws the vote"
       x-scope: messages:send
       parameters: [{$ref: "#/components/parameters/MessageId"}]
       requestBody:
@@ -311,7 +311,7 @@ paths:
   /v1/messages/{message_id}/end_poll:
     post:
       operationId: endPoll
-      summary: "End a poll this account created (Signal)"
+      summary: "End a poll this account created (Signal, Matrix)"
       x-scope: messages:send
       parameters: [{$ref: "#/components/parameters/MessageId"}]
       requestBody:
@@ -1230,7 +1230,7 @@ components:
         title: {type: [string, "null"]}
         description: {type: [string, "null"]}
     PollPart:
-      description: "a poll (Signal). Outbound: sent on its own, as the only part"
+      description: "a poll (Signal, Matrix). Outbound: sent on its own, as the only part"
       type: object
       required: [type, question, options]
       properties:
@@ -1239,7 +1239,7 @@ components:
         options: {type: array, minItems: 2, maxItems: 10, items: {type: string}}
         multiple: {type: boolean, default: true, description: "voters may pick several options"}
     PollVotePart:
-      description: "inbound: someone voted (Signal); `poll` is the poll's platform id"
+      description: "inbound: someone voted (Signal, Matrix: on polls this gateway sent); `poll` is the poll's platform id"
       type: object
       required: [type, poll, options]
       properties:

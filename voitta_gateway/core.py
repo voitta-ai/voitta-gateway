@@ -1417,6 +1417,10 @@ class Gateway:
                 raise ApiError(422, "not_a_poll", "that message is not a poll")
             if op == "poll_end" and row["direction"] != "out":
                 raise ApiError(422, "not_ours", "only the poll's creator can end it")
+            c = self.cfg.consumers.get(consumer or "")
+            if (op == "poll_end" and self.shared_on(conv["channel"]) and c is not None and "admin" not in c.scopes
+                    and row["consumer"] != consumer):             # as for an edit or a delete
+                raise ApiError(403, "not_yours", "only the consumer that sent a poll can end it")
             if op == "poll_vote":
                 opts = payload.get("options")
                 if not isinstance(opts, list) or not all(type(o) is int and o >= 0 for o in opts):
