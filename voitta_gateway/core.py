@@ -590,8 +590,12 @@ class Gateway:
         }
         if poll is not None and data.get("addressed_to") != "":
             # The poll's sender, whatever the map's default is: an admin consumer may send where
-            # another serves, and unrestricted serving (null) says every consumer
-            data["addressed_to"] = poll["consumer"]
+            # another serves, and unrestricted serving (null) says every consumer. A sender that
+            # serves here no more gets nothing, and nobody else does: admin tokens only
+            owner, serving = poll["consumer"], self.serving(m.channel, m.conversation_key, m.kind)
+            c = self.cfg.consumers.get(owner)
+            data["addressed_to"] = owner if (serving is None or owner in serving
+                                             or (c is not None and "admin" in c.scopes)) else ""
             m.addressed = data["addressed"] = True
         if m.extra:
             data.update(m.extra)
