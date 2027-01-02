@@ -563,13 +563,40 @@ class Gateway:
                 "SELECT * FROM messages WHERE conversation_id=? AND direction='out' AND consumer IS NOT NULL"
                 " AND thread_platform_id=? ORDER BY created DESC", cid, m.thread_platform)
                 if self._agent(r["consumer"])), target)
+        # A vote on a poll is for the consumer that sent the poll, as a reaction is for the
+        # post's: it mentions nobody, so a group would otherwise hold it as unaddressed.
+        # Only a poll this gateway sent counts, and only the options it has.
+        poll = None
+        for p in m.parts:
+            if p.get("type") == "poll_vote" and p.get("poll"):
+                row = self.store.message_by_platform(cid, p["poll"])
+                sent = json.loads(row["parts"]) if row is not None and row["parts"] else []
+                made = next((q for q in sent if q.get("type") == "poll"), None)
+                if made is not None and row["direction"] == "out" and row["consumer"]:
+                    p["poll_message_id"] = row["id"]
+                    given = p.get("options") or []
+                    p["options"] = [i for i in given if isinstance(i, int) and 0 <= i < len(made.get("options") or [])]
+                    if given and not p["options"]:
+                        return None                       # no option of this poll: not a withdrawal
+                    poll = row
+        if poll is not None:
+            target = poll
         data = {
             "message_id": mid, "conversation_id": cid, "channel": m.channel,
             "conversation_kind": m.kind, "sender": m.sender, "person_id": person,
             "parts": m.parts, "reply_to": self._resolve_reply(cid, m.reply_to_platform),
             "thread": m.thread_platform, "addressed": m.addressed,
-            **self.addressing(m.channel, m.conversation_key, m.kind, text, target),
+            **self.addressing(m.channel, m.conversation_key, m.kind, text, target, about=poll is not None),
         }
+        if poll is not None and data.get("addressed_to") != "":
+            # The poll's sender, whatever the map's default is: an admin consumer may send where
+            # another serves, and unrestricted serving (null) says every consumer. A sender that
+            # serves here no more gets nothing, and nobody else does: admin tokens only
+            owner, serving = poll["consumer"], self.serving(m.channel, m.conversation_key, m.kind)
+            c = self.cfg.consumers.get(owner)
+            data["addressed_to"] = owner if (serving is None or owner in serving
+                                             or (c is not None and "admin" in c.scopes)) else ""
+            m.addressed = data["addressed"] = True
         if m.extra:
             data.update(m.extra)
         if m.addressee and self._agent(m.addressee):
@@ -577,8 +604,9 @@ class Gateway:
             serving = self.serving(m.channel, m.conversation_key, m.kind)
             if serving is None or m.addressee in serving:
                 data["addressed_to"] = m.addressee
-        if self.allowed(m.channel, m.sender["id"], person, m.conversation_key, m.kind):
-            # "@account /help" and "/help @account" count; a mention of anyone else does not
+        if poll is None and self.allowed(m.channel, m.sender["id"], person, m.conversation_key, m.kind):
+            # "@account /help" and "/help @account" count; a mention of anyone else does not.
+            # Not with a vote on our poll in it: the vote is its poll's sender's, whatever it says
             reply, route = self._help(m.channel, m.conversation_key, m.kind, self._without_self(m))
             if reply is not None:                                 # the gateway answers; no agent gets it
                 try:
@@ -635,8 +663,8 @@ class Gateway:
 
     def _remember_addressed(self, cid: str, m: Inbound, mid: str, route: str | None) -> None:
         window = self._file_followup_s(m.channel)
-        if not window:
-            return
+        if not window or any(p.get("type") == "poll_vote" for p in m.parts):
+            return                                          # a vote is no message a photo can continue
         now = time.time()
         for k in [k for k, v in self._last_addressed.items() if v[3] < now - window - 60]:
             del self._last_addressed[k]                     # past the window, with room for late delivery
@@ -1254,7 +1282,8 @@ class Gateway:
         parts = self._labelled(consumer, parts)
         self._check_text(adapter, parts)
         mid = self.store.add_message(cid, "out", None, "queued", consumer=consumer)
-        if not adapter.capabilities.get("history"):
+        # A poll is kept on any channel: a vote on it is matched against its options
+        if not adapter.capabilities.get("history") or any(p.get("type") == "poll" for p in parts):
             self.store.set_message(mid, parts=json.dumps(parts), time=ms_to_iso(time.time() * 1000))
         self.outbox.enqueue(mid, channel, cid, "send", {"key": key, "parts": parts, "reply_to": reply})
         self.events.append("message.status", self.source(channel),

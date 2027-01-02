@@ -1247,6 +1247,7 @@ components:
         poll: {type: [string, "null"]}
         options: {type: array, items: {type: integer}}
         vote_count: {type: [integer, "null"], description: "the voter's vote number; the highest one stands"}
+        poll_message_id: {type: string, description: "the gateway's id of the poll, when it is one this gateway sent; the vote is then addressed to the consumer that sent it, in a group too"}
     PollEndPart:
       description: "inbound: the poll's creator ended it (Signal)"
       type: object
